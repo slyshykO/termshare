@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/termshare-core", "crates/termshare"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+termshare-core = { path = "crates/termshare-core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+portable-pty = "0.9.0"

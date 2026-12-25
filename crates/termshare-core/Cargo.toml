@@ -1,0 +1,6 @@
+[package]
+name = "termshare-core"
+description = "Platform-independent session state and policy for Termshare"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

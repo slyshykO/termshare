@@ -1,0 +1,21 @@
+[package]
+name = "termshare"
+description = "Share a local PTY between a human and authorized MCP clients"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+termshare-core.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+crossterm.workspace = true
+portable-pty.workspace = true
+
+# Run the headless PTY check as part of cargo test, using its own main.
+[[example]]
+name = "fixture"
+test = true
+harness = false

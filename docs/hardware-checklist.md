@@ -1,0 +1,22 @@
+# Native and hardware checks
+
+Record the OS build, client version, adapter, firmware and observed bytes for each run. See the [manual validation matrix](../Termshare_Implementation_Plan.md#manual-validation-matrix) for the full release criteria.
+
+## PTY fixture
+
+- [ ] Run `cargo run --locked -p termshare --example fixture` on native Windows, Linux and macOS.
+- [ ] Verify the prompt appears without a newline, the first byte is Space, resize changes the reported dimensions and final output drains before EOF.
+- [ ] Check Windows startup queries and shutdown with an idle reader.
+- [ ] Check Unix detach and reattach while keeping the writer open.
+
+## Live sessions
+
+- [ ] Run a shell and SSH session. Check Unicode, control keys, resize and terminal restoration.
+- [ ] Use a second adapter or loopback to measure UART bytes during startup, detach, reattach and bridge restart. Expect no unsolicited input.
+- [ ] Compare Space, CR, LF, CRLF and Ctrl+C on the wire for every supported client.
+- [ ] Verify the same child and port survive closing all viewers and restarting a bridge. A new bridge needs a fresh grant.
+- [ ] Check two independent readers, input handoff and takeover at a clean prompt.
+- [ ] Check WSL2 launching the Windows bridge against the native daemon.
+- [ ] Stop and reap the child, then immediately reopen the port. Repeat after unplugging the adapter.
+
+Keep agent writes disabled on any configuration that fails the release checks.
