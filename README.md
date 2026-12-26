@@ -18,11 +18,18 @@ Use stable Rust with Cargo, rustfmt and Clippy. From the workspace root, run
 
 ```sh
 cargo build --workspace --locked
+cargo run --locked -p termshare -- --version
 cargo run --locked -p termshare -- --help
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+The binary embeds the output of `git describe --tags --dirty=+ --always` at build time.
+Both `-V` and `--version` show the tag on a tagged commit, a description such as
+`0.1.0-3-gabcdef0` after three more commits, or a short commit hash when no tag is
+reachable. Changes to tracked files add a trailing `+`. Builds without Git or a
+checkout use the Cargo package version.
 
 The test suite includes the PTY fixture. Run it on its own with
 

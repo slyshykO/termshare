@@ -12,7 +12,7 @@ use termshare_core::ids::is_valid_name;
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("GIT_VERSION"),
     about,
     after_help = "Preview build. Only argument parsing and help are available."
 )]
