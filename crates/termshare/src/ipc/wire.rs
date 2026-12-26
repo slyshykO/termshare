@@ -6,8 +6,11 @@ use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use termshare_core::{Error, ids::Offset, matcher::MAX_LITERAL};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
+
+use crate::mcp::types::{ListArgs, ReadArgs, ScreenArgs, WaitArgs};
 
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -92,7 +95,7 @@ pub enum Greeting {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(
     tag = "op",
     content = "args",
@@ -101,6 +104,83 @@ pub enum Greeting {
 )]
 pub enum Agent {
     Ping {},
+    Cancel { request_id: String },
+    ListSessions(ListArgs),
+    ReadOutput(ReadArgs),
+    ReadScreen(ScreenArgs),
+    WaitFor(WaitArgs),
+}
+
+impl Agent {
+    /// Bound variable-sized arguments before queueing calls on either side.
+    /// The session core independently enforces limits and authorization.
+    pub fn validate(&self) -> Result<(), Error> {
+        let session_id = match self {
+            Self::ReadOutput(args) => {
+                args.cursor.parse::<Offset>()?;
+                &args.session_id
+            }
+            Self::ReadScreen(args) => &args.session_id,
+            Self::WaitFor(args) => {
+                args.cursor.parse::<Offset>()?;
+                if !(1..=MAX_LITERAL).contains(&args.literal.len()) {
+                    return Err(Error::InvalidLiteral);
+                }
+                &args.session_id
+            }
+            _ => return Ok(()),
+        };
+        if !uuid::Uuid::try_parse(session_id).is_ok_and(|id| id.to_string() == *session_id) {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+}
+
+impl From<Error> for Outcome {
+    fn from(error: Error) -> Self {
+        let code = match error {
+            Error::NotFound => "not_found",
+            Error::ScreenDenied => "screen_denied",
+            Error::BadCursor => "bad_cursor",
+            Error::CursorAhead => "cursor_ahead",
+            Error::BeforeGrant => "before_grant",
+            Error::Busy => "busy",
+            _ => "invalid_argument",
+        };
+        Self::Error {
+            code: code.into(),
+            message: error.to_string(),
+        }
+    }
+}
+
+impl Outcome {
+    pub fn busy() -> Self {
+        Self::Error {
+            code: "busy".into(),
+            message: "Too many pending calls. Retry later.".into(),
+        }
+    }
+}
+
+pub const MAX_CALLS: usize = 16;
+pub const MAX_WAITS: usize = 4;
+
+#[derive(Serialize, Deserialize)]
+pub struct BridgeInfo {
+    pub bridge_id: String,
+    pub label: String,
+    pub age_secs: u64,
+    pub grants: Vec<GrantInfo>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GrantInfo {
+    pub session_id: String,
+    pub name: String,
+    pub history: bool,
+    pub screen: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +192,17 @@ pub enum Agent {
 )]
 pub enum Owner {
     Ping {},
+    Agents {},
+    Share {
+        session_id: String,
+        bridge_id: String,
+        history: bool,
+        screen: bool,
+    },
+    Revoke {
+        session_id: String,
+        bridge_id: String,
+    },
     Create(Launch),
     Attach {
         session_id: String,
@@ -288,6 +379,23 @@ mod tests {
         assert!(serde_json::from_slice::<Request<Owner>>(request).is_ok());
         let invalid = br#"{"v":1,"id":"1","op":"list","args":{"role":"owner"}}"#;
         assert!(serde_json::from_slice::<Request<Owner>>(invalid).is_err());
+        for (op, args) in [
+            ("agents", serde_json::json!({})),
+            (
+                "revoke",
+                serde_json::json!({"session_id":"x", "bridge_id":"y"}),
+            ),
+            (
+                "share",
+                serde_json::json!({"session_id":"x", "bridge_id":"y", "screen":true, "history":true}),
+            ),
+        ] {
+            let frame = serde_json::json!({"v":1,"id":"1","op":op,"args":args});
+            assert!(serde_json::from_value::<Request<Agent>>(frame.clone()).is_err());
+            assert!(serde_json::from_value::<Request<Owner>>(frame).is_ok());
+        }
+        let forged = br#"{"v":1,"id":"1","op":"list_sessions","args":{"bridge_id":"other"}}"#;
+        assert!(serde_json::from_slice::<Request<Agent>>(forged).is_err());
     }
 
     #[tokio::test]

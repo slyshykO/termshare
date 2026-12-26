@@ -14,7 +14,7 @@ use termshare_core::ids::is_valid_name;
 #[command(
     version = env!("GIT_VERSION"),
     about,
-    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then d to detach, or Ctrl+] then ? for help. MCP and agent sharing are pending."
+    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then d to detach, or Ctrl+] then ? for help. Use 'termshare agents' to find a read-only MCP bridge."
 )]
 enum Command {
     /// Manage the per-user daemon.
@@ -70,7 +70,10 @@ enum Command {
         follow: bool,
     },
     /// List connected bridges and their grants.
-    Agents,
+    Agents {
+        #[arg(long)]
+        json: bool,
+    },
     /// Grant a bridge access to future output.
     Share {
         session: String,

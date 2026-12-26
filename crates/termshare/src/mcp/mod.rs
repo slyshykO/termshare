@@ -2,4 +2,12 @@
 
 mod errors;
 mod tools;
-mod types;
+pub(crate) mod types;
+
+use rmcp::{ServiceExt, transport::stdio_pipes};
+
+pub async fn serve(label: String) -> anyhow::Result<()> {
+    let bridge = tools::Bridge::new(label).await;
+    bridge.serve(stdio_pipes()).await?.waiting().await?;
+    Ok(())
+}

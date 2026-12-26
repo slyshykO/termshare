@@ -2,7 +2,7 @@
 
 Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
-**Current status (M3)** — Start an interactive or detached session, reconnect to its live screen, or watch from a second terminal. The daemon owns the program across client disconnects. MCP and agent sharing are pending.
+**Current status (M4)** — A human can control an interactive session while multiple MCP clients independently read output and wait for prompts. Each client starts with no access. Agent input is planned for M5.
 
 ## Attach and detach
 
@@ -56,6 +56,24 @@ termshare daemon stop
 - `log` prints the last 100 lines by default, bounded by the 4 MiB transcript. `--tail 0 --follow` starts with future output. Follow resumes at each returned byte offset and reports gaps and incomplete capture on stderr. Redraws can repeat text. Treat child output as untrusted.
 - The caller resolves the executable and `--cwd`. Pass UTF-8 arguments after `--` and explicitly select a shell for shell syntax. Windows launches `.exe` files. The [environment allowlist](crates/termshare/src/pty/mod.rs) includes PATH, home, locale, system and temporary directories. TERM is `xterm-256color`. Add `--ssh-auth-sock` to forward SSH_AUTH_SOCK.
 - Use `--serial` for external serial clients. It suppresses automatic cursor replies except the initial Windows ConPTY handshake. For ordinary shells the daemon answers up to eight position requests per second. Stopping a serial client does not stop the attached board.
+
+## Share a session with an MCP client
+
+Start a session as above. Configure the client to launch `termshare mcp --label codex` over stdio. With the executable on PATH, the Codex CLI registration command is
+
+```sh
+codex mcp add termshare -- termshare mcp --label codex
+```
+
+Ask the client to call `list_sessions`. It should return an empty list and a bridge UUID. In another terminal run `termshare agents` and match the UUID. Multiple clients can use the same label. Replace `BRIDGE_ID` below with the UUID or a unique prefix of at least eight hex digits.
+
+```sh
+termshare share demo BRIDGE_ID
+```
+
+Run a command in the shared shell, such as `echo ready`. Ask the client to call `list_sessions` again, then `read_output` with that session's ID and `oldest` cursor. It can also use `wait_for` to find `ready`. To end access, run `termshare revoke demo BRIDGE_ID`. The child keeps running.
+
+**Privacy**  By default a grant exposes future output, including echoed input. Add `--history` for the retained transcript or `--screen` for the current screen, which may contain older text. Repeating `share` replaces the grant. Reconnecting creates a new UUID and requires another grant. See [MCP tools and access](docs/mcp-v1.md) for examples and the trust boundary.
 
 ## Core model
 
@@ -139,4 +157,4 @@ retry the two push commands without running `set-version` again.
 - [termshare-core](crates/termshare-core/src/lib.rs) holds platform-independent state. Its [tests](crates/termshare-core/tests) cover concurrent reads, Unicode paging, incremental matching, grants and lifecycle deadlines.
 - [termshare](crates/termshare/src/main.rs) is the single application binary. It contains the [CLI](crates/termshare/src/cli/mod.rs) and modules for the daemon, PTY, terminal, IPC and MCP adapters.
 - [Implementation plan](Termshare_Implementation_Plan.md) covers milestones and acceptance criteria. The initial workspace locks only the dependencies used by this build.
-- [Local IPC](docs/ipc-v1.md), [MCP tools](docs/mcp-v1.md) and [hardware checklist](docs/hardware-checklist.md) describe the planned interfaces and manual checks.
+- [Local IPC](docs/ipc-v1.md), [MCP tools](docs/mcp-v1.md) and [hardware checklist](docs/hardware-checklist.md) describe the interfaces and manual checks.

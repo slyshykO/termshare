@@ -1,14 +1,487 @@
-use std::process::Command;
+//! Exercise the real stdio, IPC and PTY boundaries using a private runtime.
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
 
-#[test]
-fn bridge_diagnostics_stay_off_stdout() {
-    for label in ["codex", "invalid label"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_termshare"))
-            .args(["mcp", "--label", label])
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        assert!(!output.stderr.is_empty());
+const TIMEOUT: Duration = Duration::from_secs(12);
+
+fn until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for fixture");
+        thread::sleep(Duration::from_millis(25));
     }
+}
+
+fn child() {
+    println!("retained history");
+    io::stdout().flush().unwrap();
+    wait_for_marker("go");
+    print!("ready> ");
+    io::stdout().flush().unwrap();
+    wait_for_marker("finish");
+    println!("finished");
+}
+
+fn wait_for_marker(marker: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !Path::new(marker).exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+struct Runtime(tempfile::TempDir);
+impl Runtime {
+    fn cli(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_termshare"));
+        cmd.current_dir(self.0.path())
+            .env("TERMSHARE_RUNTIME_DIR", self.0.path().join("runtime"));
+        cmd
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let result = self.cli().args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.ok(args)).unwrap()
+    }
+
+    fn agents(&self) -> Value {
+        self.json(&["agents", "--json"])
+    }
+
+    fn info(&self) -> Value {
+        self.json(&["info", "uart", "--json"])
+    }
+
+    fn launch(&self) -> String {
+        let executable = env::current_exe().unwrap();
+        let id = self.ok(&[
+            "run",
+            "--name",
+            "uart",
+            "--serial",
+            "--detached",
+            "--",
+            executable.to_str().unwrap(),
+            "--child",
+        ]);
+        until(|| self.ok(&["log", "uart"]).contains("retained history"));
+        id
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = self.cli().args(["daemon", "stop", "--force"]).output();
+    }
+}
+
+struct Bridge {
+    child: Child,
+    messages: Receiver<String>,
+    modern: bool,
+    next: u64,
+    validators: HashMap<String, jsonschema::Validator>,
+}
+
+impl Bridge {
+    fn open(runtime: &Runtime, modern: bool) -> Self {
+        let mut child = runtime
+            .cli()
+            .args(["mcp", "--label", "codex"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, messages) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut bridge = Self {
+            child,
+            messages,
+            modern,
+            next: 0,
+            validators: HashMap::new(),
+        };
+        if modern {
+            let discovery = bridge.rpc("server/discover", json!({}));
+            assert!(
+                discovery["result"]["supportedVersions"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{discovery}"))
+                    .contains(&json!("2026-07-28")),
+                "{discovery}"
+            );
+        } else {
+            let hello = bridge.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+            assert_eq!(hello["result"]["protocolVersion"], "2025-11-25", "{hello}");
+            bridge.send(json!({"method":"notifications/initialized"}));
+        }
+        let catalog = bridge.rpc("tools/list", json!({}));
+        let result = &catalog["result"];
+        assert_eq!(result.get("resultType").is_some(), modern, "{catalog}");
+        if modern {
+            assert_eq!(result["ttlMs"], 0);
+        }
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 4);
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            assert!(["list_sessions", "read_screen", "read_output", "wait_for"].contains(&name));
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            let input = &tool["inputSchema"];
+            assert_eq!(input["type"], "object");
+            assert_eq!(input["additionalProperties"], false);
+            if name == "read_output" {
+                assert_eq!(input["properties"]["max_bytes"]["default"], 4096);
+            }
+            if name == "wait_for" {
+                assert_eq!(input["properties"]["timeout_ms"]["default"], 5000);
+            }
+            let output = &tool["outputSchema"];
+            assert_eq!(output["type"], "object");
+            let validator = jsonschema::validator_for(output).unwrap();
+            assert!(!validator.is_valid(&json!({})));
+            bridge.validators.insert(name.into(), validator);
+        }
+        bridge
+    }
+
+    fn send(&mut self, mut value: Value) {
+        value["jsonrpc"] = json!("2.0");
+        if self.modern {
+            value["params"]["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}
+            });
+        }
+        writeln!(self.child.stdin.as_mut().unwrap(), "{value}").unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        self.send(json!({"method":method,"params":params,"id":self.next}));
+        self.next
+    }
+
+    fn receive(&self) -> Value {
+        let line = self.messages.recv_timeout(TIMEOUT).expect("no MCP reply");
+        let value: Value = serde_json::from_str(&line).expect("stdout must contain only JSON-RPC");
+        assert_eq!(value["jsonrpc"], "2.0");
+        value
+    }
+
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let id = self.request(method, params);
+        let reply = self.receive();
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    fn begin(&mut self, name: &str, args: Value) -> u64 {
+        self.request("tools/call", json!({"name":name,"arguments":args}))
+    }
+
+    fn check(&self, name: &str, response: &Value) -> Value {
+        let result = &response["result"];
+        let value = &result["structuredContent"];
+        assert!(value.is_object(), "{response}");
+        self.validators[name].validate(value).unwrap();
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), *value);
+        assert_eq!(result["isError"], value.get("error").is_some());
+        assert_eq!(result.get("resultType").is_some(), self.modern);
+        value.clone()
+    }
+
+    fn finish(&self, id: u64, name: &str) -> Value {
+        let response = self.receive();
+        assert_eq!(response["id"], id, "{response}");
+        self.check(name, &response)
+    }
+
+    fn call(&mut self, name: &str, args: Value) -> Value {
+        let id = self.begin(name, args);
+        self.finish(id, name)
+    }
+
+    fn list(&mut self) -> Value {
+        self.call("list_sessions", json!({}))["data"].take()
+    }
+
+    fn close(mut self) {
+        drop(self.child.stdin.take());
+        until(|| self.child.try_wait().unwrap().is_some());
+        assert!(self.child.wait().unwrap().success());
+        assert!(self.messages.recv_timeout(TIMEOUT).is_err());
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        if self.child.try_wait().is_ok_and(|s| s.is_none()) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn main() {
+    if env::args().nth(1).as_deref() == Some("--child") {
+        return child();
+    }
+    let rt = Runtime(tempfile::tempdir().unwrap());
+    let invalid = rt
+        .cli()
+        .args(["mcp", "--label", "invalid label"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success() && invalid.stdout.is_empty() && !invalid.stderr.is_empty());
+
+    let mut a = Bridge::open(&rt, false);
+    assert_eq!(
+        a.call("list_sessions", json!({}))["error"]["code"],
+        "daemon_unavailable"
+    );
+    rt.ok(&["daemon", "start"]);
+    let id = rt.launch();
+    let pid = rt.info()["pid"].clone();
+    let mut b = Bridge::open(&rt, true);
+    let first = a.list();
+    let second = b.list();
+    assert_eq!(first["sessions"], json!([]));
+    assert_eq!(second["sessions"], json!([]));
+    let aid = first["bridge_id"].as_str().unwrap();
+    let bid = second["bridge_id"].as_str().unwrap();
+    assert_ne!(aid, bid);
+    let agents = rt.agents();
+    let agents = agents.as_array().unwrap();
+    assert_eq!(agents.len(), 2);
+    for expected in [aid, bid] {
+        assert!(
+            agents
+                .iter()
+                .any(|a| a["bridge_id"] == expected && a["label"] == "codex")
+        );
+    }
+    assert!(
+        !rt.cli()
+            .args(["share", "uart", "codex"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    rt.ok(&["share", "uart", &aid[..8]]);
+    assert_eq!(rt.info()["shared"], true);
+    let visible = a.list();
+    let session = &visible["sessions"][0];
+    assert_eq!(session["session_id"], id);
+    let cursor = &session["oldest"];
+    assert_eq!(cursor, &session["end"]);
+    assert_ne!(cursor, "0");
+    let screen = json!({"session_id":id});
+    let history = json!({"session_id":id,"cursor":"0"});
+    assert_eq!(
+        a.call("read_screen", screen.clone())["error"]["code"],
+        "screen_denied"
+    );
+    assert_eq!(
+        a.call("read_output", history.clone())["error"]["code"],
+        "before_grant"
+    );
+    assert_eq!(
+        b.call("read_output", history.clone())["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(b.list()["sessions"], json!([]));
+    rt.ok(&["share", "uart", bid, "--history", "--screen"]);
+    assert!(
+        b.call("read_output", history.clone())["data"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("retained history")
+    );
+    assert!(
+        b.call("read_screen", screen.clone())["data"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("retained history")
+    );
+
+    let read = json!({"session_id":id,"cursor":cursor});
+    let wait = json!({"session_id":id,"cursor":cursor,"literal":"ready>","timeout_ms":30000});
+    let wa = a.begin("wait_for", wait.clone());
+    let wb = b.begin("wait_for", wait.clone());
+    assert_eq!(a.call("read_output", read.clone())["data"]["text"], "");
+    assert_eq!(b.list()["sessions"][0]["screen_allowed"], true);
+    fs::write(rt.0.path().join("go"), []).unwrap();
+    let matched = a.finish(wa, "wait_for");
+    assert_eq!(matched["data"]["status"], "matched");
+    assert_eq!(matched, b.finish(wb, "wait_for"));
+    let page = a.call("read_output", read.clone());
+    assert!(page["data"]["text"].as_str().unwrap().contains("ready>"));
+    assert_eq!(page, b.call("read_output", read.clone()));
+    assert_eq!(a.call("wait_for", wait)["data"]["status"], "matched");
+    check_limits(&mut a, &id);
+    let pending = json!({"session_id":id,"cursor":cursor,"literal":"absent","timeout_ms":30000});
+    check_cancellation(&mut a, &pending);
+    let replaced = b.begin("wait_for", pending.clone());
+    assert_eq!(b.list()["sessions"][0]["screen_allowed"], true);
+    rt.ok(&["share", "uart", bid]);
+    assert_eq!(b.finish(replaced, "wait_for")["error"]["code"], "not_found");
+    assert_eq!(
+        b.call("read_screen", screen.clone())["error"]["code"],
+        "screen_denied"
+    );
+    let wa = a.begin("wait_for", pending.clone());
+    assert_eq!(a.list()["sessions"].as_array().unwrap().len(), 1);
+    rt.ok(&["revoke", "uart", aid]);
+    assert_eq!(a.finish(wa, "wait_for")["error"]["code"], "not_found");
+    assert_eq!(a.list()["sessions"], json!([]));
+    let mut during_close = pending.clone();
+    during_close["cursor"] = b.list()["sessions"][0]["end"].clone();
+    b.begin("wait_for", during_close);
+    assert_eq!(b.list()["bridge_id"], bid);
+    b.close();
+    until(|| rt.agents().as_array().unwrap().len() == 1);
+    assert_eq!(rt.info()["shared"], false);
+    assert_eq!(rt.info()["pid"], pid);
+    let mut b = Bridge::open(&rt, true);
+    let fresh = b.list();
+    assert_eq!(fresh["sessions"], json!([]));
+    let new_id = fresh["bridge_id"].as_str().unwrap();
+    assert_ne!(new_id, bid);
+    assert!(
+        !rt.cli()
+            .args(["share", "uart", bid])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    rt.ok(&["share", "uart", new_id, "--history"]);
+    assert_eq!(b.call("read_output", read), page);
+    assert_eq!(
+        b.call("read_screen", screen)["error"]["code"],
+        "screen_denied"
+    );
+    let wb = b.begin("wait_for", pending);
+    fs::write(rt.0.path().join("finish"), []).unwrap();
+    assert_eq!(b.finish(wb, "wait_for")["data"]["status"], "eof");
+    until(|| rt.info()["state"] == "exited");
+    assert_eq!(b.list()["sessions"][0]["exit_code"], 0);
+    fs::remove_file(rt.0.path().join("go")).unwrap();
+    fs::remove_file(rt.0.path().join("finish")).unwrap();
+    let new_session = rt.launch();
+    assert_ne!(new_session, id);
+    assert_eq!(b.list()["sessions"], json!([]));
+    assert_eq!(b.call("read_output", history)["error"]["code"], "not_found");
+    rt.ok(&["daemon", "stop", "--force"]);
+    assert_eq!(
+        a.call("list_sessions", json!({}))["error"]["code"],
+        "daemon_unavailable"
+    );
+    rt.ok(&["daemon", "start"]);
+    let reconnected = a.list();
+    assert_ne!(reconnected["bridge_id"], aid);
+    assert_eq!(reconnected["sessions"], json!([]));
+    a.close();
+    b.close();
+    println!("M4 passed with two isolated MCP clients, real PTY output and bridge restarts");
+}
+
+fn check_limits(bridge: &mut Bridge, id: &str) {
+    let cursor = bridge.list()["sessions"][0]["end"].clone();
+    let mut args = json!({"session_id":id,"cursor":cursor,"literal":"absent","timeout_ms":0});
+    assert_eq!(
+        bridge.call("wait_for", args.clone())["data"]["status"],
+        "timeout"
+    );
+    args["literal"] = json!("界".repeat(171));
+    assert_eq!(
+        bridge.call("wait_for", args.clone())["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        bridge.call("read_output", json!({"session_id":id,"cursor":"01"}))["error"]["code"],
+        "bad_cursor"
+    );
+    assert_eq!(
+        bridge.call(
+            "read_output",
+            json!({"session_id":id,"cursor":cursor,"max_bytes":3})
+        )["error"]["code"],
+        "invalid_argument"
+    );
+    for params in [
+        json!({"name":"send_input","arguments":{}}),
+        json!({"name":"list_sessions","arguments":{"role":"owner"}}),
+    ] {
+        let result = bridge.rpc("tools/call", params);
+        assert!(
+            result.get("error").is_some() || result["result"]["isError"] == true,
+            "{result}"
+        );
+    }
+}
+
+fn check_cancellation(bridge: &mut Bridge, pending: &Value) {
+    // Whichever call arrives fifth must be refused while the others wait.
+    let ids: Vec<_> = (0..5)
+        .map(|_| bridge.begin("wait_for", pending.clone()))
+        .collect();
+    let refused = bridge.receive();
+    assert_eq!(bridge.check("wait_for", &refused)["error"]["code"], "busy");
+    for id in ids {
+        if refused["id"] != id {
+            bridge.send(json!({"method":"notifications/cancelled", "params":{"requestId":id}}));
+        }
+    }
+
+    // A zero-timeout wait must get a slot before any original wait expires.
+    let mut poll = pending.clone();
+    poll["timeout_ms"] = json!(0);
+    until(|| {
+        let id = bridge.begin("wait_for", poll.clone());
+        loop {
+            let reply = bridge.receive();
+            if reply["id"] == id {
+                let result = bridge.check("wait_for", &reply);
+                if result["error"]["code"] == "busy" {
+                    return false;
+                }
+                assert_eq!(result["data"]["status"], "timeout");
+                return true;
+            }
+            assert_eq!(
+                bridge.check("wait_for", &reply)["error"]["code"],
+                "cancelled"
+            );
+        }
+    });
 }

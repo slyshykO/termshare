@@ -27,6 +27,8 @@ use crate::{
     },
 };
 
+mod observation;
+
 struct Data {
     core: Session,
     grid: Grid,
@@ -39,6 +41,7 @@ pub struct Handle {
     pub name: String,
     pid: u32,
     serial: bool,
+    start: Instant,
     state: Mutex<Data>,
     control: SyncSender<Control>,
     input: mpsc::WeakSender<WriteAction>,
@@ -59,6 +62,7 @@ impl Handle {
             name,
             pid: workers.pid,
             serial,
+            start: Instant::now(),
             state: Mutex::new(Data {
                 core,
                 grid: Grid::new(cols, rows, serial),
@@ -80,7 +84,6 @@ impl Handle {
 
     async fn process(&self, mut events: mpsc::Receiver<Output>) {
         let mut projection = Projection::default();
-        let start = Instant::now();
         let mut deadline = None;
         loop {
             let event = match deadline {
@@ -88,7 +91,7 @@ impl Handle {
                     Ok(event) => event,
                     Err(_) => {
                         let mut data = self.state.lock().unwrap();
-                        data.core.advance_to(start.elapsed()).unwrap();
+                        data.core.advance_to(self.start.elapsed()).unwrap();
                         self.publish();
                         deadline = None;
                         continue;
@@ -106,7 +109,7 @@ impl Handle {
             };
             let mut data = self.state.lock().unwrap();
             let Data { core, grid, .. } = &mut *data;
-            core.advance_to(start.elapsed()).unwrap();
+            core.advance_to(self.start.elapsed()).unwrap();
             if matches!(
                 core.state(),
                 State::Failed(_) | State::Exited | State::Removed
@@ -181,6 +184,10 @@ impl Handle {
 
     pub fn info(&self) -> Info {
         let data = self.state.lock().unwrap();
+        self.describe(&data)
+    }
+
+    fn describe(&self, data: &Data) -> Info {
         let core = &data.core;
         let (cols, rows) = data.grid.size();
         let transcript = core.transcript();
@@ -206,7 +213,7 @@ impl Handle {
             exit_code: core.child_exit().and_then(|exit| exit.code),
             incomplete: transcript.capture() == Capture::Incomplete,
             viewers: data.viewers,
-            shared: false,
+            shared: core.is_shared(),
             writer: data.controller.map(|_| "human".into()),
         }
     }

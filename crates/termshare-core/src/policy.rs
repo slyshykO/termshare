@@ -24,7 +24,7 @@ pub struct Grant {
     bridge: BridgeId,
     generation: u64,
     pub(crate) floor: Offset,
-    screen: bool,
+    options: ShareOptions,
 }
 
 impl Grant {
@@ -37,7 +37,11 @@ impl Grant {
     }
 
     pub fn screen_allowed(self) -> bool {
-        self.screen
+        self.options.screen
+    }
+
+    pub fn history_allowed(self) -> bool {
+        self.options.history
     }
 }
 
@@ -72,6 +76,10 @@ impl Policy {
 }
 
 impl Session {
+    pub fn is_shared(&self) -> bool {
+        !self.policy.grants.is_empty()
+    }
+
     pub fn share(&mut self, bridge: BridgeId, options: ShareOptions) -> Result<Grant, Error> {
         if matches!(self.state(), State::Starting | State::Removed) {
             return Err(Error::NotFound);
@@ -87,7 +95,7 @@ impl Session {
             } else {
                 self.transcript.end()
             },
-            screen: options.screen,
+            options,
         };
         policy.release(bridge);
         policy.grants.insert(bridge, grant);
@@ -118,7 +126,7 @@ impl Session {
 
     pub fn authorize_screen(&self, grant: Grant) -> Result<(), Error> {
         self.authorize(grant)?;
-        if !grant.screen {
+        if !grant.screen_allowed() {
             return Err(Error::ScreenDenied);
         }
         Ok(())

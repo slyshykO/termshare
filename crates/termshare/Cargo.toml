@@ -12,6 +12,7 @@ crossterm.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 portable-pty.workspace = true
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -27,6 +28,13 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+
+[[test]]
+name = "mcp"
+harness = false
 
 # Run the headless PTY check as part of cargo test, using its own main.
 [[example]]

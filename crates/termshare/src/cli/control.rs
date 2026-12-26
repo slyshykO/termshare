@@ -17,7 +17,7 @@ use crate::{
     ipc::{
         self,
         client::Client,
-        wire::{Info, Launch, LogPage, Owner},
+        wire::{BridgeInfo, Info, Launch, LogPage, Owner},
     },
 };
 
@@ -109,7 +109,59 @@ pub(super) async fn execute(command: Command) -> Result<()> {
                 })
                 .await?
         }
-        _ => bail!("this command is not implemented in the M3 preview"),
+        Command::Mcp { label } => crate::mcp::serve(label).await?,
+        Command::Agents { json } => {
+            let bridges: Vec<BridgeInfo> = Client::connect().await?.call(Owner::Agents {}).await?;
+            if json {
+                println!("{}", serde_json::to_string(&bridges)?);
+            } else {
+                for bridge in bridges {
+                    println!(
+                        "{}  label={} (untrusted)  age={}s",
+                        bridge.bridge_id, bridge.label, bridge.age_secs
+                    );
+                    for grant in bridge.grants {
+                        println!(
+                            "  {}  {}  history={}  screen={}",
+                            grant.session_id, grant.name, grant.history, grant.screen
+                        );
+                    }
+                }
+            }
+        }
+        Command::Share {
+            session,
+            bridge,
+            history,
+            screen,
+        } => {
+            let mut client = Client::connect().await?;
+            eprintln!("Sharing future output, including any echoed input.");
+            if history {
+                eprintln!("--history also exposes the entire retained transcript.");
+            }
+            if screen {
+                eprintln!("--screen also exposes the current screen, including older text.");
+            }
+            client
+                .call::<()>(Owner::Share {
+                    session_id: session,
+                    bridge_id: bridge,
+                    history,
+                    screen,
+                })
+                .await?;
+        }
+        Command::Revoke { session, bridge } => {
+            Client::connect()
+                .await?
+                .call::<()>(Owner::Revoke {
+                    session_id: session,
+                    bridge_id: bridge,
+                })
+                .await?;
+        }
+        Command::Give { .. } => bail!("agent input is not implemented in the M4 preview"),
     }
     Ok(())
 }

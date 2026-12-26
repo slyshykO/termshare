@@ -1,11 +1,12 @@
-//! Session lookup by immutable ID and unique alias.
-use std::sync::Arc;
+//! Session and live bridge lookup. Only sessions have aliases.
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, ensure};
-use termshare_core::lifecycle::RETENTION;
+use termshare_core::{ids::BridgeId, lifecycle::RETENTION};
 use tokio::sync::Mutex;
 
 use super::session::Handle;
+use crate::ipc::wire::BridgeInfo;
 
 const MAX_LIVE: usize = 8;
 const MAX_EXITED: usize = 8;
@@ -13,13 +14,73 @@ const MAX_EXITED: usize = 8;
 #[derive(Default)]
 pub struct Registry {
     pub sessions: Vec<Arc<Handle>>,
+    bridges: HashMap<BridgeId, (String, Instant)>,
     closing: bool,
 }
 
 impl Registry {
+    pub fn register(&mut self, label: String) -> BridgeId {
+        let id = BridgeId::random();
+        self.bridges.insert(id, (label, Instant::now()));
+        id
+    }
+
+    pub fn disconnect(&mut self, id: BridgeId) {
+        self.bridges.remove(&id);
+        for session in &self.sessions {
+            session.revoke(id);
+        }
+    }
+
+    pub fn agents(&self) -> Vec<BridgeInfo> {
+        let mut agents: Vec<_> = self
+            .bridges
+            .iter()
+            .map(|(&id, (label, start))| BridgeInfo {
+                bridge_id: id.0.to_string(),
+                label: label.clone(),
+                age_secs: start.elapsed().as_secs(),
+                grants: self
+                    .sessions
+                    .iter()
+                    .filter_map(|s| s.grant_info(id))
+                    .collect(),
+            })
+            .collect();
+        agents.sort_by(|a, b| a.bridge_id.cmp(&b.bridge_id));
+        agents
+    }
+
+    pub fn bridge(&self, selector: &str) -> Result<BridgeId> {
+        let prefix = selector.to_ascii_lowercase();
+        let mut matches = self
+            .bridges
+            .keys()
+            .filter(|id| matches_id(&id.0.to_string(), &prefix));
+        let id = *matches
+            .next()
+            .context("bridge not found, use the ID from 'termshare agents'")?;
+        ensure!(
+            matches.next().is_none(),
+            "ambiguous bridge, use its full ID"
+        );
+        Ok(id)
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Handle) -> bool) {
+        self.sessions.retain(|session| {
+            if keep(session) {
+                return true;
+            }
+            for bridge in self.bridges.keys() {
+                session.revoke(*bridge);
+            }
+            false
+        });
+    }
+
     pub fn prune(&mut self) {
-        self.sessions
-            .retain(|session| session.finished().is_none_or(|at| at.elapsed() < RETENTION));
+        self.retain(|session| session.finished().is_none_or(|at| at.elapsed() < RETENTION));
         let mut exited: Vec<_> = self
             .sessions
             .iter()
@@ -27,7 +88,7 @@ impl Registry {
             .collect();
         exited.sort_unstable();
         for (_, id) in exited.iter().rev().skip(MAX_EXITED) {
-            self.sessions.retain(|session| session.id != *id);
+            self.retain(|session| session.id != *id);
         }
     }
 
@@ -42,7 +103,7 @@ impl Registry {
 
     pub fn insert(&mut self, session: Arc<Handle>) {
         // Never retire an old alias until its replacement has started.
-        self.sessions.retain(|s| s.name != session.name);
+        self.retain(|s| s.name != session.name);
         self.sessions.push(session);
     }
 

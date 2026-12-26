@@ -1,5 +1,6 @@
 //! Daemon-owned PTYs and live client connections.
 
+mod agent;
 mod attachment;
 mod registry;
 mod session;
@@ -9,7 +10,7 @@ use std::{process, sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use termshare_core::ids::{BridgeId, is_valid_name};
+use termshare_core::{ids::is_valid_name, policy::ShareOptions};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Mutex, Notify, Semaphore},
@@ -111,47 +112,41 @@ impl Daemon {
             supplied == token && label.as_deref().is_none_or(is_valid_name),
             "unauthorized"
         );
-        let hello = match endpoint {
-            Endpoint::Owner => json!({"pid":process::id(), "max_frame":MAX_FRAME}),
-            Endpoint::Agent => {
-                json!({"bridge_id":BridgeId::random().0.to_string(), "max_frame":MAX_FRAME})
-            }
-        };
+        if matches!(endpoint, Endpoint::Agent) {
+            let bridge = self
+                .registry
+                .lock()
+                .await
+                .register(label.unwrap_or_else(|| "unlabelled".into()));
+            let result = agent::serve(&self.registry, bridge, io, request.id).await;
+            self.registry.lock().await.disconnect(bridge);
+            return result;
+        }
+        let hello = json!({"pid": process::id(), "max_frame": MAX_FRAME});
         respond(&mut io, request.id, Ok(hello)).await?;
         io.codec_mut().set_max_frame_length(MAX_FRAME);
         loop {
-            match endpoint {
-                Endpoint::Agent => {
-                    let request: Request<Agent> = receive(&mut io).await?;
-                    request.validate()?;
-                    match request.operation {
-                        Agent::Ping {} => respond(&mut io, request.id, Ok(json!({}))).await?,
-                    }
-                }
-                Endpoint::Owner => {
-                    let request: Request<Owner> = receive(&mut io).await?;
-                    request.validate()?;
-                    if let Owner::Attach {
-                        session_id,
-                        view,
-                        cols,
-                        rows,
-                    } = request.operation
-                    {
-                        let session = self.registry.lock().await.lookup(&session_id);
-                        return attachment::serve(io, request.id, session, view, cols, rows).await;
-                    }
-                    let shutdown = matches!(request.operation, Owner::Shutdown { .. });
-                    let result = self.dispatch(request.operation).await;
-                    let closing = shutdown && result.is_ok();
-                    let sent = respond(&mut io, request.id, result).await;
-                    if closing {
-                        self.shutdown.notify_one();
-                        return sent;
-                    }
-                    sent?;
-                }
+            let request: Request<Owner> = receive(&mut io).await?;
+            request.validate()?;
+            if let Owner::Attach {
+                session_id,
+                view,
+                cols,
+                rows,
+            } = request.operation
+            {
+                let session = self.registry.lock().await.lookup(&session_id);
+                return attachment::serve(io, request.id, session, view, cols, rows).await;
             }
+            let shutdown = matches!(request.operation, Owner::Shutdown { .. });
+            let result = self.dispatch(request.operation).await;
+            let closing = shutdown && result.is_ok();
+            let sent = respond(&mut io, request.id, result).await;
+            if closing {
+                self.shutdown.notify_one();
+                return sent;
+            }
+            sent?;
         }
     }
 
@@ -170,6 +165,29 @@ impl Daemon {
             Owner::Ping {} => Ok(
                 json!({"pid":process::id(), "sessions":self.registry.lock().await.sessions.len()}),
             ),
+            Owner::Agents {} => Ok(json!(self.registry.lock().await.agents())),
+            Owner::Share {
+                session_id,
+                bridge_id,
+                history,
+                screen,
+            } => {
+                let registry = self.registry.lock().await;
+                let id = registry.bridge(&bridge_id)?;
+                registry
+                    .lookup(&session_id)?
+                    .share(id, ShareOptions { history, screen })?;
+                Ok(Value::Null)
+            }
+            Owner::Revoke {
+                session_id,
+                bridge_id,
+            } => {
+                let registry = self.registry.lock().await;
+                let id = registry.bridge(&bridge_id)?;
+                registry.lookup(&session_id)?.revoke(id);
+                Ok(Value::Null)
+            }
             Owner::Create(launch) => {
                 let _startup = timeout(HELLO_TIMEOUT, self.startup.lock())
                     .await

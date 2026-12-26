@@ -1,5 +1,6 @@
 //! Local owner and agent connections.
 
+pub mod agent;
 pub mod client;
 #[cfg(unix)]
 mod unix;
