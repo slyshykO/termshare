@@ -4,10 +4,21 @@ use clap::Parser;
 use std::{env, fs, path::Path, process::Command};
 
 mod package;
+mod version;
 
 #[derive(Parser)]
-#[command(name = "cargo xtask", about)]
+#[command(bin_name = "cargo xtask", about)]
 enum Task {
+    /// Build the Termshare workspace.
+    Build(Profile),
+    /// Test the workspace and xtask, including releases to a temporary Git remote.
+    Test(Profile),
+    /// Commit the workspace version, tag vX.Y.Z, then push main and all local tags.
+    SetVersion {
+        /// A release higher than every local release tag. Requires a clean main branch.
+        #[arg(value_name = "X.Y.Z")]
+        version: String,
+    },
     /// Build a native archive, generate notices and test the extracted program.
     Package,
     /// Package and additionally check resource limits and repeated PTY cleanup.
@@ -24,6 +35,24 @@ enum Task {
         #[arg(long)]
         wsl: bool,
     },
+}
+
+#[derive(clap::Args)]
+struct Profile {
+    /// Use the release profile.
+    #[arg(long)]
+    release: bool,
+}
+
+impl Profile {
+    fn run(&self, task: &str, args: &[&str]) -> Result<()> {
+        let mut command = cargo();
+        command.args([task, "--locked"]).args(args);
+        if self.release {
+            command.arg("--release");
+        }
+        run(&mut command)
+    }
 }
 
 fn cargo() -> Command {
@@ -96,11 +125,22 @@ fn main() -> Result<()> {
     let task = Task::parse();
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     match task {
-        Task::Package => package::build(),
-        Task::CheckRelease => {
-            package::build()?;
-            run(Command::new("dotnet").args(["fsi", "--exec", "build/CheckResources.fsx"]))
+        Task::Build(profile) => profile.run("build", &["--workspace"]),
+        Task::Test(profile) => {
+            profile.run("test", &["--workspace"])?;
+            profile.run(
+                "test",
+                &[
+                    "--manifest-path",
+                    "xtask/Cargo.toml",
+                    "--target",
+                    "host-tuple",
+                ],
+            )
         }
+        Task::SetVersion { version } => version::set_version(Path::new("."), &version),
+        Task::Package => package::build(false),
+        Task::CheckRelease => package::build(true),
         Task::CheckWsl => mcp(&[], true),
         Task::CheckSsh => check_ssh(),
         Task::CheckBoard { port, wsl } => {

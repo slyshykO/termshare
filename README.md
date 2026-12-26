@@ -109,15 +109,16 @@ The [streaming parser](crates/termshare/src/terminal/projection.rs) feeds projec
 
 ## Build and check
 
-Use stable Rust with Cargo, rustfmt and Clippy. From the workspace root, run
+Use stable Rust with Cargo, rustfmt and Clippy. The release workflow tests also
+require Git. From the workspace root, run
 
 ```sh
-cargo build --workspace --locked
+cargo xtask build
 cargo run --locked -p termshare -- --version
 cargo run --locked -p termshare -- --help
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo xtask test
 ```
 
 The binary embeds the output of `git describe --tags --dirty=+ --always` at build time.
@@ -142,53 +143,37 @@ The fixture launches a copy of itself in a native PTY. It waits for a prompt wit
 
 To interact with the child directly, append `-- --child` to the fixture command. Each byte prints in hex. Press `q` to emit the final burst and quit.
 
-## Release tasks
+## Project tasks
 
-Run `cargo xtask --help` from the repository root. The alias builds the tool for the host using its own [manifest](xtask/Cargo.toml) and [lockfile](xtask/Cargo.lock). Packaging uses the application lockfile to build Termshare. These tasks never publish a version.
+Run `cargo xtask --help` from the repository root. The alias builds the tool for the host using its own [manifest](xtask/Cargo.toml) and [lockfile](xtask/Cargo.lock). Builds, tests and packaging use the application lockfile for Termshare. Only [`set-version`](#release-a-version) pushes to your Git remote.
 
-| Task | What it exercises |
+| Task | What it does |
 |---|---|
+| `cargo xtask build [--release]` | Build both application crates. The default profile is debug. |
+| `cargo xtask test [--release]` | Test the application and xtask. Release tests use disposable Git repositories and a local-only remote. |
+| `cargo xtask set-version X.Y.Z` | **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
 | `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires only the Rust toolchain. |
-| `cargo xtask check-release` | Packaging plus a resource and cleanup check with 24 real PTY children. Also requires the .NET SDK. |
+| `cargo xtask check-release` | Package and test the extracted program with 24 real PTY children. Check session limits, process cleanup and daemon resource usage. |
 | `cargo xtask check-wsl` | From Windows, launch a Windows MCP bridge under WSL2 alongside a native bridge. |
 | `cargo xtask check-ssh` | Linux only. Use installed OpenSSH tools and disposable identities for an isolated stdio session. |
 | `cargo xtask check-board COM3 --wsl` | **Writes to hardware.** Verify the fixture and its port first. Omit `--wsl` to run both bridges natively. |
 
 Archives and checksums go in `target/dist`. A package is a candidate until the [manual gates](docs/hardware-checklist.md) for the intended configuration have passed.
 
-## Make scripts
-
-The optional F# driver requires the .NET SDK, Git and Rust. Use `make.bat` on Windows,
-`bash ./make.sh` on Linux or macOS, or `dotnet fsi --exec make.fsx --` on any platform.
-The launchers resolve the project directory from their own path.
-
-```powershell
-.\make.bat --help
-.\make.bat tools
-.\make.bat build --release
-.\make.bat run -- --version
-.\make.bat test
-.\make.bat package
-.\make.bat version
-```
-
-`build`, `run` and `test` default to debug mode and accept `--release`. For `run`,
-put application arguments after `--`. The test command runs the Cargo suite and tests
-the release workflow using a temporary local Git remote. Use `clean` to remove Cargo outputs.
-
 ### Release a version
 
-**`set-version X.Y.Z` commits, tags and pushes.** Run it on a clean `main` branch with
-its upstream configured. Fetch the latest tags and run tests first. The version must
+Run `cargo xtask set-version` on a clean `main` branch with its upstream
+configured. Fetch the latest tags and run `cargo xtask test` first. The version must
 be three decimal numbers without leading zeros, greater than every local release tag.
 Both `0.1.0` and `v0.1.0` count. Pass the new version without the `v` prefix.
 
-```powershell
-.\make.bat set-version 0.2.0
+```sh
+cargo xtask set-version 0.2.0
 ```
 
 This example updates the shared version in `Cargo.toml` and the workspace entries in
-`Cargo.lock`, commits `Release v0.2.0`, and tags that commit `v0.2.0`. It runs
+`Cargo.lock`, commits `Release v0.2.0`, and tags that commit `v0.2.0`. The standalone
+xtask and RP2040-Zero projects keep their own versions. The command runs
 `git push` followed by `git push --tags`, which publishes **all local tags**.
 If a push fails, the release commit and tag stay local. Resolve the Git error and
 retry the two push commands without running `set-version` again.

@@ -1,5 +1,7 @@
 //! Package only the release executable Cargo actually built for this host.
 mod archive;
+mod cli;
+mod resources;
 mod smoke;
 #[cfg(test)]
 mod tests;
@@ -163,7 +165,7 @@ fn archive_name(version: &str, host: &str) -> String {
     format!("{name}-{host}.{}", archive::EXTENSION)
 }
 
-pub(super) fn build() -> Result<()> {
+pub(super) fn build(check_resources: bool) -> Result<()> {
     let rustc = output(Command::new("rustc").arg("-vV"))?;
     let host = rustc
         .lines()
@@ -206,6 +208,9 @@ pub(super) fn build() -> Result<()> {
     let install = tempfile::tempdir()?;
     archive::extract(&path, install.path())?;
     smoke::check(install.path(), &version)?;
+    if check_resources {
+        resources::check(install.path())?;
+    }
 
     let checksum = format!("{name}.sha256");
     let digest = Sha256::digest(fs::read(&path)?);

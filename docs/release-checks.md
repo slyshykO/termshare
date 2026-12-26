@@ -27,10 +27,12 @@ The board check closes every viewer, reconnects the human client, pairs two inde
 
 ## Reproduce
 
-Run `cargo test --locked --workspace` for the standard suite. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first.
+Run `cargo xtask test` to test the application and the release tooling. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first.
 
-Run `cargo xtask package` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. The optional `make.bat package` and `bash ./make.sh package` wrappers run the same Rust task. It prints the binary size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs the extracted executable with a private runtime and only the install directory on PATH. Confirm the archive on a clean workstation before distribution.
+Run `cargo xtask package` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. It prints the binary size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs the extracted executable with a private runtime and only the install directory on PATH. Confirm the archive on a clean workstation before distribution.
 
-Run `cargo xtask check-release` to package and check 24 real child processes, live and retained budgets, idle CPU, peak memory, handles and threads. On the local Windows build the F# check reported six threads and 113 handles after each batch, with a peak working set of 12.2 MiB. WSL Linux reported three threads and 12 handles with a peak of 9.3 MiB. These are sample measurements. Compare growth within a run because absolute values vary by machine.
+Run `cargo xtask check-release` for the full check on Windows, Linux or macOS. Before writing the archive and checksum to `target/dist`, xtask runs the extracted executable with a fresh daemon. Each of three batches starts eight shells, checks that the ninth is refused, stops the shells and verifies that the processes exited. The retained session count must return to eight or fewer within five seconds.
+
+The check reports idle CPU time over one second and peak memory after each batch. It fails if the third batch leaves more than four additional threads or eight additional handles compared with the first batch. On Unix the handle count measures open file descriptors. Compare growth within a run because absolute values vary by machine.
 
 Record manual exceptions with the OS build, client, adapter, firmware and measured bytes. Never grant a turn on a configuration that failed the gate.

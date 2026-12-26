@@ -37,11 +37,9 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --locked -p termshare --example fixture
-      - run: cargo +stable test --workspace --locked
       - run: cargo +stable fmt --manifest-path xtask/Cargo.toml -- --check
       - run: cargo +stable clippy --manifest-path xtask/Cargo.toml --target host-tuple --all-targets --locked -- -D warnings
-      - run: cargo +stable test --manifest-path xtask/Cargo.toml --target host-tuple --locked
-      - run: dotnet fsi --exec build/Versioning.Tests.fsx
+      - run: cargo +stable xtask test
       - name: Package, test the extracted archive and check PTY cleanup
         run: cargo +stable xtask check-release
       - uses: actions/upload-artifact@v7
