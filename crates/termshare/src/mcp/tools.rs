@@ -85,7 +85,7 @@ impl Bridge {
     }
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true), output_schema = output_schema::<Receipt>())]
-    /// Send one leased text action, up to 4096 UTF-8 bytes with its optional ending. No ending by default. Use the current lease_id and next_seq from list_sessions.
+    /// Send one leased text action, up to 4096 UTF-8 bytes with its optional ending. No ending by default. Windows serial supports none and cr only. Use the current lease_id and next_seq from list_sessions.
     async fn send_input(
         &self,
         Parameters(args): Parameters<TextArgs>,
@@ -95,7 +95,7 @@ impl Bridge {
     }
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true), output_schema = output_schema::<Receipt>())]
-    /// Send one named key using the current lease_id and next_seq. CtrlC requests a keypress and may interrupt the foreground program.
+    /// Send one named key using the current lease_id and next_seq. CtrlC may interrupt the foreground program and is disabled for Windows Plink serial sessions.
     async fn send_key(
         &self,
         Parameters(args): Parameters<KeyArgs>,

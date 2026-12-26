@@ -13,6 +13,9 @@ use tokio::sync::{mpsc as async_queue, oneshot};
 use super::session::input::WriteAction;
 use crate::ipc::wire::Launch;
 
+pub(super) const READER_SLOTS: usize = 16;
+pub(super) const READ_SIZE: usize = 16 * 1024;
+
 pub enum Output {
     Bytes(Vec<u8>),
     Eof,
@@ -42,7 +45,7 @@ pub struct Workers {
 pub async fn start(launch: Launch) -> Result<Workers> {
     let (ready, pid) = oneshot::channel();
     let (control, commands) = mpsc::sync_channel(2);
-    let (events, rx) = async_queue::channel(16);
+    let (events, rx) = async_queue::channel(READER_SLOTS);
     thread::Builder::new()
         .name("pty-supervisor".into())
         .spawn(move || {
@@ -145,7 +148,7 @@ fn supervise(
 }
 
 fn drain(mut reader: Box<dyn Read + Send>, events: async_queue::Sender<Output>) {
-    let mut buf = [0; 16 * 1024];
+    let mut buf = [0; READ_SIZE];
     let last = loop {
         match reader.read(&mut buf) {
             Ok(0) => break Output::Eof,

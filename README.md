@@ -2,7 +2,11 @@
 
 Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
-**Current status (M5)** — Multiple MCP clients can independently read output and wait for prompts. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard.
+**Current status (M6)** — Multiple MCP clients can independently read output and wait for prompts. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard. Review the [tested combinations and known exceptions](docs/release-checks.md) before sharing a device.
+
+## Install a native build
+
+Choose a successful [CI run](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) for the desired commit. Download the artifact for your OS and CPU. Unpack the artifact, compare the inner archive's SHA-256 with its adjacent checksum, then extract that archive. Put the executable on PATH. It needs no Rust toolchain. See the [installation guide](docs/troubleshooting.md) and [sample Codex configuration](docs/codex.toml).
 
 ## Attach and detach
 
@@ -91,7 +95,9 @@ A bridge with input can execute commands through the connected program, includin
 
 ## Test on a board
 
-The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in MCP test uses a private daemon and Plink to verify exactly one physical action after a repeated sequence. Normal host tests never open a serial port.
+The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in test checks two bridges, human takeover, exactly one physical action after retry and immediate port reuse. Normal host tests never open a serial port.
+
+On Windows, use `cr` or `none` with `--serial`. The daemon rejects LF and CRLF endings for serial MCP input and blocks MCP Ctrl+C for serial `plink.exe`. Human Ctrl+C stopped Plink in our test.
 
 ## Core model
 
@@ -136,6 +142,20 @@ The fixture launches a copy of itself in a native PTY. It waits for a prompt wit
 
 To interact with the child directly, append `-- --child` to the fixture command. Each byte prints in hex. Press `q` to emit the final burst and quit.
 
+## Release tasks
+
+Run `cargo xtask --help` for the available tasks. These use the locked workspace and never publish a version.
+
+| Task | What it exercises |
+|---|---|
+| `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires Python 3 for the packaging script. |
+| `cargo xtask check-release` | Packaging plus a resource and cleanup check with 24 real PTY children. Also requires the .NET SDK. |
+| `cargo xtask check-wsl` | From Windows, launch a Windows MCP bridge under WSL2 alongside a native bridge. |
+| `cargo xtask check-ssh` | Linux only. Use installed OpenSSH tools and disposable identities for an isolated stdio session. |
+| `cargo xtask check-board COM3 --wsl` | **Writes to hardware.** Verify the fixture and its port first. Omit `--wsl` to run both bridges natively. |
+
+Archives and checksums go in `target/dist`. A package is a candidate until the [manual gates](docs/hardware-checklist.md) for the intended configuration have passed.
+
 ## Make scripts
 
 The optional F# driver requires the .NET SDK, Git and Rust. Use `make.bat` on Windows,
@@ -148,6 +168,7 @@ The launchers resolve the project directory from their own path.
 .\make.bat build --release
 .\make.bat run -- --version
 .\make.bat test
+.\make.bat package
 .\make.bat version
 ```
 
@@ -176,5 +197,6 @@ retry the two push commands without running `set-version` again.
 
 - [termshare-core](crates/termshare-core/src/lib.rs) holds platform-independent state. Its [tests](crates/termshare-core/tests) cover concurrent reads, Unicode paging, incremental matching, grants and lifecycle deadlines.
 - [termshare](crates/termshare/src/main.rs) is the single application binary. It contains the [CLI](crates/termshare/src/cli/mod.rs) and modules for the daemon, PTY, terminal, IPC and MCP adapters.
+- [xtask](crates/xtask/src/main.rs) runs development and release checks. It is excluded from default builds and release archives.
 - [Implementation plan](Termshare_Implementation_Plan.md) covers milestones and acceptance criteria. The initial workspace locks only the dependencies used by this build.
 - [Local IPC](docs/ipc-v1.md), [MCP tools](docs/mcp-v1.md) and [hardware checklist](docs/hardware-checklist.md) describe the interfaces and manual checks.

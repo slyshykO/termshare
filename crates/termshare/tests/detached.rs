@@ -84,6 +84,19 @@ impl TestDaemon {
         self.ok(&["daemon", "start"])?;
         let fresh = fs::read(&owner)?;
         let current: Value = serde_json::from_slice(&fresh)?;
+        ensure!(current["protocol"] == 1);
+        let mut changed = current.clone();
+        changed["protocol"] = 2.into();
+        fs::write(&owner, serde_json::to_vec(&changed)?)?;
+        let rejected = self.cli().args(["daemon", "status"]).output()?;
+        fs::write(&owner, &fresh)?;
+        ensure!(!rejected.status.success());
+        ensure!(String::from_utf8_lossy(&rejected.stderr).contains("daemon uses IPC v2"));
+        changed.as_object_mut().unwrap().remove("protocol");
+        fs::write(&owner, serde_json::to_vec(&changed)?)?;
+        let legacy = self.ok(&["daemon", "status"]);
+        fs::write(&owner, &fresh)?;
+        ensure!(legacy?.contains("ipc=v1"));
         ensure!(old["instance"] != current["instance"] && old["token"] != current["token"]);
         // Put a real agent token in the owner record and try the owner socket.
         fs::write(&owner, fs::read(&agent)?)?;

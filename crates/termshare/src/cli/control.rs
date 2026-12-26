@@ -28,8 +28,12 @@ pub(super) async fn execute(command: Command) -> Result<()> {
         Command::Daemon(Daemon::Status) => {
             let status: Value = Client::connect().await?.call(Owner::Ping {}).await?;
             println!(
-                "running pid={} sessions={}",
-                status["pid"], status["sessions"]
+                "running pid={} sessions={} daemon={} client={} ipc=v{}",
+                status["pid"],
+                status["sessions"],
+                status["version"].as_str().unwrap_or("unknown"),
+                env!("GIT_VERSION"),
+                status["protocol"].as_u64().unwrap_or(1)
             );
         }
         Command::Daemon(Daemon::Stop { force }) => Client::connect().await?.shutdown(force).await?,

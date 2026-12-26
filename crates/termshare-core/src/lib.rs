@@ -105,6 +105,10 @@ pub enum Error {
         "text must be nonempty and contain no control characters, with at most 4096 UTF-8 bytes including the ending"
     )]
     InvalidInput,
+    #[error("Windows serial sessions cannot reliably deliver LF. Use cr or none")]
+    UnsupportedEnding,
+    #[error("Ctrl+C interrupts Windows Plink instead of sending a serial byte")]
+    UnsupportedKey,
     #[error(
         "input delivery is uncertain. Do not retry. Ask the owner to inspect the device and take input"
     )]

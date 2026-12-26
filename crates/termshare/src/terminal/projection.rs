@@ -42,6 +42,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unterminated_osc_does_not_accumulate_in_output_or_grid() {
+        use crate::terminal::display::Grid;
+        let mut projection = Projection::default();
+        let mut grid = Grid::new(80, 24, true);
+        let block = [b'a'; 16 * 1024];
+        for bytes in std::iter::once(b"before\x1b]52;c;".as_slice())
+            .chain(std::iter::repeat_n(block.as_slice(), 256))
+            .chain(std::iter::once(b"\x1b\\after".as_slice()))
+        {
+            assert!(grid.feed(bytes).is_empty());
+            assert!(matches!(projection.feed(bytes), "before" | "" | "after"));
+        }
+        assert_eq!(grid.screen().contents(), "beforeafter");
+    }
+
+    #[test]
     fn split_unicode_controls_osc_and_progress() {
         let input = "Готово🦀\x1b[31m你\x1b[0m\x1b]52;c;secret\x1b\\\r10%\r20%\t\n";
         for chunk in 1..=input.len() {

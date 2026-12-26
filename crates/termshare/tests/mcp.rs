@@ -15,6 +15,8 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[path = "mcp/board.rs"]
 mod board;
+#[path = "common/client.rs"]
+mod client;
 
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
@@ -106,9 +108,30 @@ struct Bridge {
 
 impl Bridge {
     fn open(runtime: &Runtime, modern: bool) -> Self {
-        let mut child = runtime
-            .cli()
-            .args(["mcp", "--label", "codex"])
+        // Keep one bridge native. Launch the other from Linux, with the
+        // original Windows runtime path passed unmodified in both directions.
+        let mut command = if modern && env::args().skip(1).any(|arg| arg == "--wsl") {
+            if !cfg!(windows) {
+                panic!("--wsl requires a native Windows test build");
+            }
+            let mut cmd = Command::new("wsl.exe");
+            cmd.env("TERMSHARE_RUNTIME_DIR", runtime.0.path().join("runtime"))
+                .env("WSLENV", "TERMSHARE_RUNTIME_DIR")
+                .args([
+                    "--exec",
+                    "sh",
+                    "-c",
+                    r#"exec "$(wslpath -u "$1")" mcp --label codex"#,
+                    "sh",
+                    env!("CARGO_BIN_EXE_termshare"),
+                ]);
+            cmd
+        } else {
+            let mut cmd = runtime.cli();
+            cmd.args(["mcp", "--label", "codex"]);
+            cmd
+        };
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -257,7 +280,10 @@ impl Bridge {
         drop(self.child.stdin.take());
         until(|| self.child.try_wait().unwrap().is_some());
         assert!(self.child.wait().unwrap().success());
-        assert!(self.messages.recv_timeout(TIMEOUT).is_err());
+        assert!(matches!(
+            self.messages.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 }
 
@@ -271,6 +297,9 @@ impl Drop for Bridge {
 }
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--ssh") {
+        return check_ssh(&env::args().nth(2).expect("use cargo xtask check-ssh"));
+    }
     if env::args().nth(1).as_deref() == Some("--rp2040-zero") {
         return board::run(
             &env::args()
@@ -459,6 +488,70 @@ fn main() {
     println!("M4 and M5 passed with two isolated MCP clients, real PTY output and bridge restarts");
 }
 
+fn check_ssh(dir: &str) {
+    let rt = Runtime(tempfile::tempdir().unwrap());
+    rt.ok(&["daemon", "start"]);
+    let id = rt.ok(&[
+        "run",
+        "--name",
+        "uart",
+        "--cwd",
+        dir,
+        "--detached",
+        "--",
+        "ssh",
+        "-a",
+        "-e",
+        "none",
+        "-F",
+        "client_config",
+        "-tt",
+        "fixture",
+        "exec /bin/sh -i",
+    ]);
+    let mut human = client::Client::open(rt.0.path(), &["attach", &id]).unwrap();
+    human.wait("CONTROL").unwrap();
+    let pid = rt.info()["pid"].clone();
+    human
+        .input
+        .write_all(b"shared_probe=board_session_42; echo ready-$shared_probe\r")
+        .unwrap();
+    human.wait("ready-board_session_42").unwrap();
+    human.input.write_all(b"\x1dd").unwrap();
+    human.finish(true).unwrap();
+    let mut human = client::Client::open(rt.0.path(), &["attach", &id]).unwrap();
+    human.wait("CONTROL").unwrap();
+    let mut bridge = Bridge::open(&rt, true);
+    let list = bridge.list();
+    let bid = list["bridge_id"].as_str().unwrap();
+    rt.ok(&["share", &id, bid]);
+    rt.ok(&["give", &id, bid, "--for", "30s"]);
+    let lease = bridge.list()["sessions"][0]["lease"]["lease_id"].clone();
+    let receipt = bridge.call(
+        "send_input",
+        json!({"session_id":id,"lease_id":lease,"seq":1,
+        "text":r#"printf 'agent-%s\n' "$shared_probe""#,"ending":"cr"}),
+    );
+    let result = bridge.call(
+        "wait_for",
+        json!({"session_id":id,"cursor":receipt["data"]["before"],
+        "literal":"agent-board_session_42"}),
+    );
+    assert_eq!(result["data"]["status"], "matched", "{result}");
+    human.wait("agent-board_session_42").unwrap();
+    assert_eq!(rt.info()["pid"], pid);
+    rt.ok(&["take", &id]);
+    bridge.close();
+    human.wait("CONTROL").unwrap();
+    human.input.write_all(b"exit\r").unwrap();
+    human.finish(true).unwrap();
+    until(|| rt.info()["state"] == "exited");
+    assert_eq!(rt.info()["exit_code"], 0);
+    println!(
+        "OpenSSH preserved the unsaved shell variable and PID through reattach and MCP handoff."
+    );
+}
+
 fn check_input(rt: &Runtime) {
     let exe = env::current_exe().unwrap();
     let id = rt.ok(&[
@@ -567,12 +660,28 @@ fn check_input(rt: &Runtime) {
     until(|| rt.info()["writer"].is_null());
     rt.ok(&["give", "uart", &bid, "--for", "10s", "--allow-detached"]);
     let last = b.list();
-    let args = json!({"session_id":id,"lease_id":last["sessions"][0]["lease"]["lease_id"],"seq":1,"text":"!"});
+    let mut seq = 1;
+    for ending in ["lf", "crlf"] {
+        let args = json!({"session_id":id,"lease_id":last["sessions"][0]["lease"]["lease_id"],"seq":seq,"text":"x","ending":ending});
+        let result = b.call("send_input", args);
+        if cfg!(windows) {
+            assert_eq!(result["error"]["code"], "invalid_argument");
+            assert_eq!(b.list()["sessions"][0]["lease"]["next_seq"], seq);
+        } else {
+            assert!(result["data"]["before"].is_string());
+            seq += 1;
+        }
+    }
+    let args = json!({"session_id":id,"lease_id":last["sessions"][0]["lease"]["lease_id"],"seq":seq,"text":"!"});
     assert_eq!(b.call("send_input", args)["data"]["written_bytes"], 1);
     until(|| rt.info()["state"] == "exited");
     assert_eq!(
         fs::read(rt.0.path().join("received")).unwrap(),
-        b"m5-check\r !"
+        if cfg!(windows) {
+            b"m5-check\r !".as_slice()
+        } else {
+            b"m5-check\r x\nx\r\n!"
+        }
     );
     b.close();
 }

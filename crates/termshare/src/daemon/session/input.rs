@@ -145,6 +145,19 @@ impl Handle {
             if let Some(receipt) = command.check(&data)? {
                 return Ok(receipt);
             }
+            // ConPTY can consume LF, leaving an unterminated command or
+            // silently reducing CRLF to CR. Reject the entire serial action.
+            if cfg!(windows)
+                && self.serial
+                && matches!(&command.payload, Payload::Text(bytes) if bytes.ends_with(b"\n"))
+            {
+                return Err(Error::UnsupportedEnding);
+            }
+            if self.plink
+                && matches!(command.payload, Payload::Key(k) if k == NamedKey::CtrlC as u8)
+            {
+                return Err(Error::UnsupportedKey);
+            }
         }
         let input = self.input.upgrade().ok_or(Error::SessionExited)?;
         let (done, reply) = oneshot::channel();

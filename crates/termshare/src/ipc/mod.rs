@@ -51,6 +51,13 @@ struct Record {
     pid: u32,
     instance: String,
     token: String,
+    // Older v1 records predate the explicit protocol field.
+    #[serde(default = "legacy_protocol")]
+    protocol: u8,
+}
+
+fn legacy_protocol() -> u8 {
+    1
 }
 
 fn runtime_dir() -> Result<PathBuf> {
@@ -112,6 +119,7 @@ impl Runtime {
             pid: std::process::id(),
             instance: self.instance.clone(),
             token,
+            protocol: wire::VERSION,
         };
         serde_json::to_writer(&mut file, &record)?;
         file.flush()?;
@@ -133,6 +141,12 @@ fn read_record(dir: &Path, endpoint: Endpoint) -> Result<Record> {
     let path = endpoint.record(dir);
     platform::verify(&path, false)?;
     let record: Record = serde_json::from_slice(&fs::read(path)?)?;
+    ensure!(
+        record.protocol == wire::VERSION,
+        "daemon uses IPC v{}, this client needs v{}. Stop the old daemon with its matching binary before upgrading",
+        record.protocol,
+        wire::VERSION
+    );
     ensure!(
         record.instance.len() == 32 && record.instance.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid daemon instance"

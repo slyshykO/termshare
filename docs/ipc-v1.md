@@ -1,6 +1,8 @@
 # Local IPC v1
 
-The [IPC design](../Termshare_Implementation_Plan.md#9-ipc-v1) describes the full protocol. M5 implements the following subset.
+The [IPC design](../Termshare_Implementation_Plan.md#9-ipc-v1) describes the full protocol. M6 implements the following subset.
+
+Both endpoint records carry a numeric `protocol` field. An absent field means the original v1 format. Clients reject an explicit mismatch before sending the token. The daemon checks the version on each frame. The owner ping includes the daemon build and protocol. Use `daemon status` to compare builds, then finish the sessions and restart with matching binaries when upgrading. A common frame version alone does not guarantee that older builds implement newer operations.
 
 - The daemon holds a singleton file lock and publishes separate 256-bit credentials in `owner.json` and `agent.json` after binding both listeners. A restart rotates the instance and both tokens. Keep these records private. The endpoints distinguish roles within a trusted user account. Programs running as that user can read both records.
 - On Unix the runtime lives under a private `$XDG_RUNTIME_DIR/termshare` or `$HOME/.termshare`. The directory must have mode 0700, sockets and records 0600. Both sides check peer UID. Windows uses a user-only `%LOCALAPPDATA%\termshare` directory and local named pipes restricted to the logon SID. The client matches the pipe server PID against its record. Set `TERMSHARE_RUNTIME_DIR` to an absolute private directory to isolate a test instance.

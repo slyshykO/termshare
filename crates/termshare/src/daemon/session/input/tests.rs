@@ -25,7 +25,8 @@ impl Fixture {
             input: input.downgrade(),
             events: rx,
         };
-        let session = Handle::from_workers(workers, "fixture".into(), 80, 24, true).unwrap();
+        let session =
+            Handle::from_workers(workers, "fixture".into(), 80, 24, false, false).unwrap();
         let bridge = BridgeId::random();
         session.share(bridge, ShareOptions::default()).unwrap();
         let grant = session.grant(bridge).unwrap();

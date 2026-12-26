@@ -2,6 +2,8 @@
 
 Record the OS build, client version, adapter, firmware and observed bytes for each run. See the [manual validation matrix](../Termshare_Implementation_Plan.md#manual-validation-matrix) for the full release criteria.
 
+Record results in the [release matrix](release-checks.md) for the candidate being tested. Start with `cargo xtask check-release`. Use `cargo xtask check-ssh` on Linux and `cargo xtask check-wsl` on Windows. For an identified RP2040-Zero fixture, run `cargo xtask check-board COM3 --wsl` with the actual port. This writes to the selected device.
+
 ## PTY fixture
 
 - [ ] Run `cargo run --locked -p termshare --example fixture` on native Windows, Linux and macOS.

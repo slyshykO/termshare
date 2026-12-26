@@ -6,6 +6,28 @@ mod registry;
 mod session;
 mod supervisor;
 
+#[cfg(test)]
+#[tokio::test]
+async fn incompatible_hellos_are_rejected_before_registration() {
+    let daemon = Daemon::default();
+    for endpoint in [Endpoint::Owner, Endpoint::Agent] {
+        for v in [0, VERSION + 1] {
+            let (client, server) = tokio::io::duplex(1024);
+            let mut io = connect(client);
+            send(
+                &mut io,
+                &json!({"v":v, "id":"a", "op":"hello","args":{"token":"valid"}}),
+            )
+            .await
+            .unwrap();
+            let error = daemon.handle(server, endpoint, "valid").await.unwrap_err();
+            assert_eq!(error.to_string(), "unsupported IPC version");
+            assert!(receive::<_, Reply>(&mut io).await.is_err());
+            assert!(daemon.registry.lock().await.agents().is_empty());
+        }
+    }
+}
+
 use std::{process, sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
@@ -162,7 +184,8 @@ impl Daemon {
                 self.registry.lock().await.lookup(&session_id)?.take()
             )),
             Owner::Ping {} => Ok(
-                json!({"pid":process::id(), "sessions":self.registry.lock().await.sessions.len()}),
+                json!({"pid":process::id(), "sessions":self.registry.lock().await.sessions.len(),
+                    "version":env!("GIT_VERSION"), "protocol":VERSION}),
             ),
             Owner::Give {
                 session_id,

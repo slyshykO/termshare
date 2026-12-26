@@ -1,6 +1,6 @@
 # MCP v1
 
-The [M5 bridge](../crates/termshare/src/mcp) runs as `termshare mcp --label codex`. Launch one process per client with stdin and stdout piped. Each line on stdout is a JSON-RPC message. Diagnostics go to stderr. The Rust MCP SDK handles discovery and request metadata for 2026-07-28 and initialization for 2025-11-25.
+The [bridge](../crates/termshare/src/mcp) runs as `termshare mcp --label codex`. Launch one process per client with stdin and stdout piped. Each line on stdout is a JSON-RPC message. Diagnostics go to stderr. The Rust MCP SDK handles discovery and request metadata for 2026-07-28 and initialization for 2025-11-25.
 
 ## Grant access
 
@@ -38,6 +38,8 @@ The owner first runs `termshare share SESSION BRIDGE`, then `termshare give SESS
 | --- | --- | --- |
 | `send_input` | `text`, optional `ending` | Nonempty UTF-8 text without C0, C1 or DEL. Choose `none` (default), `cr`, `lf` or `crlf`. The whole action must fit in 4096 bytes. |
 | `send_key` | `key` | One of `Enter`, `Space`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `CtrlC` or `CtrlD`. Arrows follow the current cursor mode. CtrlC sends a keypress. |
+
+**Windows serial exception.** ConPTY can drop LF. In a session marked `--serial`, `send_input` accepts only `none` or `cr` on Windows. The daemon also rejects `send_key` with `CtrlC` for a Windows serial executable named `plink.exe`, which intercepted Ctrl+C in the hardware check. Both refusals return `invalid_argument` before dispatch and preserve the sequence. Human keystrokes still go to the child. See the [matrix](release-checks.md) before granting input.
 
 For example, at an authorized shell prompt the client could call `send_input` with
 

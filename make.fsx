@@ -17,6 +17,7 @@ Commands
   build [--release]           Build the Rust workspace
   run [--release] -- [args]   Run termshare with the remaining arguments
   test [--release]            Test the workspace and release scripts
+  package                     Build and smoke-test a native archive under target/dist
   clean                       Remove Cargo build outputs
   version                     Print the current Git description
   set-version X.Y.Z           Commit the release, tag vX.Y.Z, push main and all tags
@@ -61,6 +62,8 @@ let main (args: string list) =
         | "run", ([] | [ "--release" ]) ->
             run "cargo" ([ "run"; "--locked"; "-p"; "termshare" ] @ flags @ tail)
         | "clean", [] -> run "cargo" [ "clean" ]
+        | "package", [] ->
+            run "cargo" [ "xtask"; "package" ]
         | "version", [] -> run "git" [ "describe"; "--tags"; "--dirty=+"; "--always" ]
         | "set-version", [ version ] ->
             Versioning.setVersion root version

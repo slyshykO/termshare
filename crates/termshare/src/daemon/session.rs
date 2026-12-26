@@ -27,6 +27,8 @@ use crate::{
 use input::{InputState, WriteAction};
 
 pub(super) mod input;
+#[cfg(test)]
+mod load;
 mod observation;
 
 struct Data {
@@ -42,6 +44,7 @@ pub struct Handle {
     pub name: String,
     pid: u32,
     serial: bool,
+    plink: bool,
     start: Instant,
     state: Mutex<Data>,
     control: SyncSender<Control>,
@@ -54,8 +57,14 @@ impl Handle {
     pub async fn start(launch: Launch) -> Result<Arc<Self>> {
         let (name, cols, rows, serial) =
             (launch.name.clone(), launch.cols, launch.rows, launch.serial);
+        let plink = cfg!(windows)
+            && serial
+            && launch
+                .program
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("plink.exe"));
         let workers = supervisor::start(launch).await?;
-        Self::from_workers(workers, name, cols, rows, serial)
+        Self::from_workers(workers, name, cols, rows, serial, plink)
     }
 
     fn from_workers(
@@ -64,6 +73,7 @@ impl Handle {
         cols: u16,
         rows: u16,
         serial: bool,
+        plink: bool,
     ) -> Result<Arc<Self>> {
         let mut core = Session::new(DEFAULT_CAPACITY);
         core.transition(Event::Started)?;
@@ -73,6 +83,7 @@ impl Handle {
             name,
             pid: workers.pid,
             serial,
+            plink,
             start: Instant::now(),
             state: Mutex::new(Data {
                 core,

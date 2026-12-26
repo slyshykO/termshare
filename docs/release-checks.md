@@ -1,0 +1,36 @@
+# M6 release checks
+
+The [native CI runs](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) are the per-commit record. Check the exact revision and runner architecture before using an archive. CI artifacts are candidates. A green build alone does not qualify a serial or SSH combination.
+
+## Platform and client matrix
+
+| Host and client | Observed result | Scope and exceptions |
+|---|---|---|
+| Windows 11 build 26300, x86-64, ConPTY | Native fixture, interactive attach, resize, controller loss and recovery passed. Ctrl+C interrupted loopback ping in cmd.exe. | Tests use a second PTY. Earlier Windows builds and manual Windows Terminal tab closure still need verification. |
+| Windows, Plink 0.85 x64, Waveshare RP2040-Zero | Passed the COM3 gate at 115200 8N1 with no flow control. USB CDC fixture from commit 880046e, serial TS-RP2040-TEST. | Space reported 20 hex, Enter 0d. Human Ctrl+C stopped Plink. No ETX was confirmed. Windows serial MCP rejects Ctrl+C for plink.exe. |
+| Windows, raw ConPTY child | CR reached the child. LF disappeared and CRLF became CR. | Windows serial MCP rejects LF and CRLF endings before any payload bytes are sent. Use CR only if the device accepts it. |
+| WLinux, WSL2 kernel 6.18.58.1, Windows executable | Passed redirected stdio, Windows daemon pairing, EOF, restart and fresh grants alongside a native bridge on the same COM session. | The test drives MCP JSON-RPC directly. A configured Codex conversation and a second Windows user are separate checks. |
+| Linux x86-64 under WSL2 | Linux binary, Unix sockets, native PTYs, raw CR, LF and CRLF passed. | A physical USB UART with tio still needs a Linux host with device access. |
+| Linux, OpenSSH 10.6p2 | The MCP bridge read a variable set by the human in the same shell after detach and reattach. The client PID stayed constant. | Local ssh and sshd over private stdio with disposable keys. A networked board is a separate check. |
+| macOS | Check the native job for the exact revision and CPU. | No local physical /dev/cu.* test or Intel qualification. |
+| Embedded Linux target | Pending hardware and a test SSH account. | Check the same shell through handoff and independent boot output during reset. |
+
+The board check closes every viewer, reconnects the human client, pairs two independent bridges, checks a counted action and its duplicate, takes back control, stops the child and immediately reopens the port. It arms the fixture's next-byte probe across reconnect and again across port reopen. The USB fixture treats LF immediately after CR as part of CRLF. It cannot certify electrical UART timing, BREAK, control lines or unplug recovery. Keep input unshared on unverified combinations. See the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md) for the remaining manual gates.
+
+## Compatibility and defaults
+
+- Match client, daemon and bridge builds for deployment. `daemon status` shows the client and daemon versions and IPC revision. Version 1 accepts the original v1 record layout. Clients refuse explicitly incompatible records. MCP tests exercise both 2025-11-25 initialization and 2026-07-28 discovery.
+- Up to eight live sessions, eight retained for up to ten minutes, 32 owner connections and eight bridges. Each bridge has 16 calls including four waits. A timed input lease lasts 1–300 seconds.
+- Each session has a 4 MiB transcript, a 16-slot reader queue with chunks up to 16 KiB, and a grid up to 300×120. One human paste is at most 64 KiB with delimiters. Agent writes are at most 4096 bytes including the ending.
+- IPC accepts 4 KiB before authentication and 1 MiB afterwards. A stalled transport write has ten seconds. Agent queues hold request descriptors and materialize one response at dispatch. Viewers retain one baseline and coalesce revisions.
+- The load test injects 4096 numbered 16 KiB chunks at the PTY reader boundary with a blocked display. It checks every fast read, exact 60 MiB eviction at cursor zero, control requests and cleanup. This measures the projection and ring independently of platform redraws.
+
+## Reproduce
+
+Run `cargo test --locked --workspace` for the standard suite. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first.
+
+Run `make.bat package` or `bash ./make.sh package` to build a native archive under `target/dist`. The Python packaging script prints the binary size, dependency count, startup time and archive checksum. It exercises the extracted executable with a private runtime and only the install directory on PATH. The runner still has a build toolchain installed. Confirm the archive on a clean workstation before distribution.
+
+Run `cargo xtask check-release` to package and check 24 real child processes, live and retained budgets, idle CPU, peak memory, handles and threads. On the local Windows build the F# check reported six threads and 113 handles after each batch, with a peak working set of 12.2 MiB. WSL Linux reported three threads and 12 handles with a peak of 9.3 MiB. These are sample measurements. Compare growth within a run because absolute values vary by machine.
+
+Record manual exceptions with the OS build, client, adapter, firmware and measured bytes. Never grant a turn on a configuration that failed the gate.
