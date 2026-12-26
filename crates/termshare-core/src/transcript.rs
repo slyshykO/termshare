@@ -54,6 +54,24 @@ impl Transcript {
         self.end
     }
 
+    /// Offset of the last retained lines. A terminating LF ends the last
+    /// line rather than starting an extra empty one. Prompts need no LF.
+    pub fn tail_start(&self, lines: usize) -> Offset {
+        if lines == 0 {
+            return self.end;
+        }
+        let mut remaining = lines;
+        for (i, &byte) in self.bytes.iter().rev().enumerate() {
+            if i != 0 && byte == b'\n' {
+                remaining -= 1;
+                if remaining == 0 {
+                    return Offset(self.end.0 - i as u64);
+                }
+            }
+        }
+        self.base()
+    }
+
     pub fn capture(&self) -> Capture {
         self.capture
     }
@@ -135,6 +153,19 @@ impl Transcript {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_uses_whole_lines_and_counts_an_unterminated_prompt() {
+        let mut ring = Transcript::new(12);
+        ring.append("first\n🙂\r\n").unwrap();
+        assert_eq!(ring.tail_start(0), ring.end());
+        assert_eq!(ring.tail_start(1), Offset(6));
+        assert_eq!(ring.tail_start(2), Offset(0));
+        ring.append("go> ").unwrap();
+        assert_eq!(ring.tail_start(1), Offset(12));
+        assert_eq!(ring.tail_start(2), Offset(6));
+        assert_eq!(ring.tail_start(usize::MAX), ring.base());
+    }
 
     #[test]
     fn near_counter_limit_rejects_append_without_mutation() {

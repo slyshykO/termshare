@@ -5,6 +5,7 @@ mod mcp;
 mod pty;
 mod terminal;
 
-fn main() -> std::process::ExitCode {
-    cli::run()
+#[tokio::main(worker_threads = 2)]
+async fn main() -> std::process::ExitCode {
+    cli::run().await
 }

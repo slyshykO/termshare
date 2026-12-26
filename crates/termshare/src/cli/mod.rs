@@ -14,13 +14,13 @@ use termshare_core::ids::is_valid_name;
 #[command(
     version = env!("GIT_VERSION"),
     about,
-    after_help = "Preview build. Only argument parsing and help are available."
+    after_help = "M2 preview. Start a daemon, then use run --detached, list, info, log and stop. Interactive attachment and MCP are pending."
 )]
 enum Command {
     /// Manage the per-user daemon.
     #[command(subcommand)]
     Daemon(Daemon),
-    /// Create a private session and attach unless detached.
+    /// Create a private session (currently requires --detached).
     Run {
         #[arg(long, value_parser = name)]
         name: String,
@@ -31,6 +31,9 @@ enum Command {
         /// Use conservative settings for a serial client.
         #[arg(long)]
         serial: bool,
+        /// Forward SSH_AUTH_SOCK from this caller.
+        #[arg(long)]
+        ssh_auth_sock: bool,
         /// Executable and separate arguments, passed without a shell.
         #[arg(last = true, required = true, value_name = "PROGRAM")]
         argv: Vec<String>,
@@ -41,7 +44,11 @@ enum Command {
         json: bool,
     },
     /// Inspect one session.
-    Info { session: String },
+    Info {
+        session: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Attach as the human controller or a read-only viewer.
     Attach {
         session: String,
@@ -124,10 +131,14 @@ fn lease_seconds(value: &str) -> Result<u16, &'static str> {
         .ok_or("expected a duration from 1s to 300s")
 }
 
-pub fn run() -> ExitCode {
-    let _command = Command::parse();
-    eprintln!("termshare: this command is not implemented in the preview build");
-    ExitCode::FAILURE
+pub async fn run() -> ExitCode {
+    match control::execute(Command::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("termshare: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]

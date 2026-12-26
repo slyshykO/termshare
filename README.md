@@ -1,8 +1,36 @@
 # Termshare
 
-Termshare is a planned shared PTY runner. A local daemon will keep a terminal session alive while a human and authorized MCP clients connect and disconnect.
+Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
-**Current status (M1)** — The core library implements bounded transcript reads, independent waits, session lifecycle and per-bridge grants. The CLI supports help, version and argument validation. Session commands and the MCP bridge exit with a diagnostic until their backends are implemented.
+**Current status (M2)** — Detached sessions and local daemon control work. Interactive attachment, keyboard input, sharing and MCP are pending. The CLI requires `run --detached` so it cannot accidentally launch a program when an interactive session was expected.
+
+## Try a detached session
+
+After building, put `target/debug` on your PATH or use the full path to the binary. This example starts a shell that will wait for input. On Windows replace `sh` with `cmd.exe`.
+
+```sh
+termshare daemon start
+termshare daemon status
+termshare run --name demo --detached -- sh
+termshare list --json
+termshare info demo
+termshare log demo --tail 20
+termshare log demo --follow
+```
+
+Press Ctrl+C to leave the log follower. From any terminal in the same login session, check that the PID is unchanged, then clean up.
+
+```sh
+termshare info demo
+termshare stop demo
+termshare daemon stop
+```
+
+- `daemon serve` runs in the foreground. Normal shutdown refuses live sessions. `daemon stop --force` stops them first. Termshare waits for its direct children and PTY workers. Descendants that detach can outlive their parent. A daemon crash loses in-memory sessions and logs.
+- `run` prints a UUID. Use that ID, an unambiguous prefix of at least eight hex digits or the alias. Sessions start private at 100×30. A reused alias replaces its finished session. Up to eight live sessions and eight finished sessions are retained, the latter for up to ten minutes.
+- `log` prints the last 100 lines by default, bounded by the 4 MiB transcript. `--tail 0 --follow` starts with future output. Follow resumes at each returned byte offset and reports gaps and incomplete capture on stderr. Redraws can repeat text. Treat child output as untrusted.
+- The caller resolves the executable and `--cwd`. Pass UTF-8 arguments after `--` and explicitly select a shell for shell syntax. Windows launches `.exe` files. The [environment allowlist](crates/termshare/src/pty/mod.rs) includes PATH, home, locale, system and temporary directories. TERM is `xterm-256color`. Add `--ssh-auth-sock` to forward SSH_AUTH_SOCK.
+- `--serial` marks a session as a serial client. M2 sends no application input in either mode. On Windows it answers only a leading ConPTY startup cursor query. Stopping a serial client does not stop the attached board.
 
 ## Core model
 
@@ -10,7 +38,7 @@ Each `Session` owns one UTF-8 transcript. Readers supply absolute byte offsets a
 
 The caller supplies monotonic elapsed time through `Session::advance_to`. Tests advance directly to lease, wait, drain and retention deadlines. A wait checks one page per poll. Poll again on `More`, wait for a change or deadline on `Pending`, and use the returned offset on `Ready`. Revalidate the grant before sending a response.
 
-The core accepts already projected text. Terminal decoding, the daemon, IPC and actual input dispatch belong to later milestones.
+The [streaming parser](crates/termshare/src/terminal/projection.rs) feeds projected text to the core. It strips terminal escape sequences and preserves tabs, carriage returns and newlines.
 
 ## Build and check
 
@@ -31,7 +59,9 @@ Both `-V` and `--version` show the tag on a tagged commit, a description such as
 reachable. Changes to tracked files add a trailing `+`. Builds without Git or a
 checkout use the Cargo package version.
 
-The test suite includes the PTY fixture. Run it on its own with
+The [detached integration test](crates/termshare/tests/detached.rs) uses a private temporary runtime. It recovers from a killed daemon, rejects the wrong endpoint token, kills a real log follower, checks the child's PID and counter, drains final output and verifies that the fixture releases a file lock on shutdown.
+
+The test suite also includes the PTY fixture. Run it on its own with
 
 ```sh
 cargo run --locked -p termshare --example fixture

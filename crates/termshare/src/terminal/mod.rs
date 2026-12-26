@@ -2,4 +2,4 @@
 
 mod display;
 mod keys;
-mod projection;
+pub(crate) mod projection;
