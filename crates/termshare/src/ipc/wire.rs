@@ -10,7 +10,7 @@ use termshare_core::{Error, ids::Offset, matcher::MAX_LITERAL};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
-use crate::mcp::types::{ListArgs, ReadArgs, ScreenArgs, WaitArgs};
+use crate::mcp::types::{KeyArgs, ListArgs, ReadArgs, ScreenArgs, TextArgs, WaitArgs};
 
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -109,13 +109,38 @@ pub enum Agent {
     ReadOutput(ReadArgs),
     ReadScreen(ScreenArgs),
     WaitFor(WaitArgs),
+    SendInput(TextArgs),
+    SendKey(KeyArgs),
 }
 
 impl Agent {
+    pub fn is_write(&self) -> bool {
+        matches!(self, Self::SendInput(_) | Self::SendKey(_))
+    }
+
     /// Bound variable-sized arguments before queueing calls on either side.
     /// The session core independently enforces limits and authorization.
     pub fn validate(&self) -> Result<(), Error> {
+        let valid_id = |s: &str| uuid::Uuid::try_parse(s).is_ok_and(|id| id.to_string() == s);
         let session_id = match self {
+            Self::SendInput(args) => {
+                if args.text.is_empty()
+                    || args.text.len() + args.ending.bytes().len() > 4096
+                    || args.text.chars().any(char::is_control)
+                {
+                    return Err(Error::InvalidInput);
+                }
+                if !valid_id(&args.lease_id) {
+                    return Err(Error::LeaseExpired);
+                }
+                &args.session_id
+            }
+            Self::SendKey(args) => {
+                if !valid_id(&args.lease_id) {
+                    return Err(Error::LeaseExpired);
+                }
+                &args.session_id
+            }
             Self::ReadOutput(args) => {
                 args.cursor.parse::<Offset>()?;
                 &args.session_id
@@ -130,7 +155,7 @@ impl Agent {
             }
             _ => return Ok(()),
         };
-        if !uuid::Uuid::try_parse(session_id).is_ok_and(|id| id.to_string() == *session_id) {
+        if !valid_id(session_id) {
             return Err(Error::NotFound);
         }
         Ok(())
@@ -145,7 +170,13 @@ impl From<Error> for Outcome {
             Error::BadCursor => "bad_cursor",
             Error::CursorAhead => "cursor_ahead",
             Error::BeforeGrant => "before_grant",
-            Error::Busy => "busy",
+            Error::Busy | Error::WriterBusy => "busy",
+            Error::WriteDenied => "write_denied",
+            Error::LeaseExpired => "lease_expired",
+            Error::SessionExited => "session_exited",
+            Error::SequenceConflict => "sequence_conflict",
+            Error::InProgress => "in_progress",
+            Error::OutcomeUnknown => "outcome_unknown",
             _ => "invalid_argument",
         };
         Self::Error {
@@ -181,6 +212,7 @@ pub struct GrantInfo {
     pub name: String,
     pub history: bool,
     pub screen: bool,
+    pub remaining_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -193,6 +225,13 @@ pub struct GrantInfo {
 pub enum Owner {
     Ping {},
     Agents {},
+    Give {
+        session_id: String,
+        bridge_id: String,
+        ttl_ms: u64,
+        #[serde(default)]
+        allow_detached: bool,
+    },
     Share {
         session_id: String,
         bridge_id: String,
@@ -261,6 +300,16 @@ pub struct Info {
     pub viewers: usize,
     pub shared: bool,
     pub writer: Option<String>,
+    pub input: InputStatus,
+}
+
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InputStatus {
+    pub holder: Option<String>,
+    pub remaining_secs: u64,
+    pub in_flight: bool,
+    pub uncertain: bool,
+    pub generation: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -293,10 +342,12 @@ pub struct Attached {
 pub enum Action {
     Key {
         attachment_id: String,
+        generation: u64,
         key: crate::terminal::keys::Key,
     },
     Paste {
         attachment_id: String,
+        generation: u64,
         text: String,
     },
     Resize {
@@ -339,6 +390,7 @@ pub struct DisplayEvent {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Change {
+    Input(InputStatus),
     Snapshot(Part),
     Diff(Part),
     Exit {
@@ -381,6 +433,11 @@ mod tests {
         assert!(serde_json::from_slice::<Request<Owner>>(invalid).is_err());
         for (op, args) in [
             ("agents", serde_json::json!({})),
+            (
+                "give",
+                serde_json::json!({"session_id":"x","bridge_id":"y","ttl_ms":10000}),
+            ),
+            ("take", serde_json::json!({"session_id":"x"})),
             (
                 "revoke",
                 serde_json::json!({"session_id":"x", "bridge_id":"y"}),

@@ -2,7 +2,7 @@
 
 Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
-**Current status (M4)** — A human can control an interactive session while multiple MCP clients independently read output and wait for prompts. Each client starts with no access. Agent input is planned for M5.
+**Current status (M5)** — Multiple MCP clients can independently read output and wait for prompts. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard.
 
 ## Attach and detach
 
@@ -75,6 +75,24 @@ Run a command in the shared shell, such as `echo ready`. Ask the client to call 
 
 **Privacy**  By default a grant exposes future output, including echoed input. Add `--history` for the retained transcript or `--screen` for the current screen, which may contain older text. Repeating `share` replaces the grant. Reconnecting creates a new UUID and requires another grant. See [MCP tools and access](docs/mcp-v1.md) for examples and the trust boundary.
 
+## Hand over input
+
+At a clean prompt, verify the bridge ID and share the session as above. Keep the controlling terminal attached, then run this in another terminal.
+
+```sh
+termshare give demo BRIDGE_ID --for 60s
+```
+
+The status row shows the bridge ID prefix and time remaining. Ordinary typing and pastes are discarded during the turn. Press **Ctrl+]** then **t** in the controller, or run `termshare take demo` from another terminal, to reclaim input and keep the read grant. `termshare revoke demo BRIDGE_ID` removes both. Check the prompt for a partially typed command before continuing.
+
+A turn lasts 1–300 seconds. Detaching the controller ends it unless you explicitly add `--allow-detached`. A bridge disconnect, session stop or replacement grant also ends it. `termshare agents` and `termshare info demo` show who holds input.
+
+A bridge with input can execute commands through the connected program, including local escapes. Grant access only to a trusted client. See [controlled input](docs/mcp-v1.md#controlled-input) for receipt handling, retries and recovery after an uncertain write.
+
+## Test on a board
+
+The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in MCP test uses a private daemon and Plink to verify exactly one physical action after a repeated sequence. Normal host tests never open a serial port.
+
 ## Core model
 
 Each `Session` owns one UTF-8 transcript. Readers supply absolute byte offsets and resume at the returned `next` position. A page reports evicted bytes in `dropped`. Requests before the grant's privacy floor fail even when the ring has already evicted that history.
@@ -103,6 +121,8 @@ reachable. Changes to tracked files add a trailing `+`. Builds without Git or a
 checkout use the Cargo package version.
 
 The [detached integration test](crates/termshare/tests/detached.rs) uses a private temporary runtime. It recovers from a killed daemon, rejects the wrong endpoint token, kills a real log follower, checks the child's PID and counter, drains final output and verifies that the fixture releases a file lock on shutdown.
+
+The [MCP test](crates/termshare/tests/mcp.rs) runs two live bridges, checks all six tool schemas and verifies that concurrent duplicate requests reach a raw PTY only once. The [writer tests](crates/termshare/src/daemon/session/input/tests.rs) force short writes, takeover, cancellation and partial failure.
 
 The [interactive test](crates/termshare/tests/interactive.rs) drives the real client through a second native PTY. It exercises read-only viewing, exclusive control, keyboard input, resize, detach, client loss and reattachment.
 

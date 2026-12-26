@@ -1,0 +1,205 @@
+use super::*;
+use crate::{
+    daemon::supervisor::{Output, Workers},
+    mcp::types::{Ending, TextArgs},
+};
+use termshare_core::policy::ShareOptions;
+use tokio::sync::mpsc;
+
+struct Fixture {
+    session: Arc<Handle>,
+    bridge: BridgeId,
+    grant: Grant,
+    _events: mpsc::Sender<Output>,
+    _input: mpsc::Sender<WriteAction>,
+    writes: mpsc::Receiver<WriteAction>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let (events, rx) = mpsc::channel(1);
+        let (input, writes) = mpsc::channel(8);
+        let workers = Workers {
+            pid: 1,
+            control: std::sync::mpsc::sync_channel(1).0,
+            input: input.downgrade(),
+            events: rx,
+        };
+        let session = Handle::from_workers(workers, "fixture".into(), 80, 24, true).unwrap();
+        let bridge = BridgeId::random();
+        session.share(bridge, ShareOptions::default()).unwrap();
+        let grant = session.grant(bridge).unwrap();
+        session.give(bridge, Duration::from_secs(60), true).unwrap();
+        Self {
+            session,
+            bridge,
+            grant,
+            _events: events,
+            _input: input,
+            writes,
+        }
+    }
+
+    fn request(&self) -> Agent {
+        let lease = self.session.current().core.input_lease().unwrap();
+        Agent::SendInput(TextArgs {
+            session_id: self.session.id.clone(),
+            lease_id: lease.id.0.to_string(),
+            seq: 1,
+            text: "abc".into(),
+            ending: Ending::Crlf,
+        })
+    }
+
+    fn send(&self) -> tokio::task::JoinHandle<Result<Receipt, Error>> {
+        let session = self.session.clone();
+        let grant = self.grant;
+        let request = self.request();
+        tokio::spawn(async move { session.write(grant, request).await })
+    }
+}
+
+// Force write_all to loop. Change policy between successful single-byte
+// writes, or fail after the first byte as a disconnected serial client might.
+struct ShortWriter<F> {
+    bytes: Vec<u8>,
+    interrupt: F,
+}
+
+impl<F: FnMut() -> io::Result<()>> Write for ShortWriter<F> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.bytes.len() == 1 {
+            (self.interrupt)()?;
+        }
+        self.bytes.push(buf[0]);
+        Ok(1)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn dispatched_action_finishes_contiguously_after_takeover() {
+    let mut f = Fixture::new();
+    let pending = f.send();
+    let action = f.writes.recv().await.unwrap();
+    let duplicate = Command::new(f.grant, f.request()).unwrap();
+    let mut writer = ShortWriter {
+        bytes: vec![],
+        interrupt: || {
+            assert_eq!(
+                duplicate.check(&f.session.current()),
+                Err(Error::InProgress)
+            );
+            assert!(f.session.take().in_flight);
+            assert!(
+                f.session
+                    .give(f.bridge, Duration::from_secs(10), true)
+                    .is_err()
+            );
+            Ok(())
+        },
+    };
+    action.dispatch(&mut writer).unwrap();
+    assert_eq!(writer.bytes, b"abc\r\n");
+    assert_eq!(pending.await.unwrap().unwrap().written_bytes, 5);
+    assert!(f.session.current().core.input_lease().is_none());
+}
+
+#[tokio::test]
+async fn partial_write_freezes_agents_until_explicit_inspection_and_take() {
+    let mut f = Fixture::new();
+    let pending = f.send();
+    let action = f.writes.recv().await.unwrap();
+    let mut writer = ShortWriter {
+        bytes: vec![],
+        interrupt: || Err(io::ErrorKind::BrokenPipe.into()),
+    };
+    action.dispatch(&mut writer).unwrap();
+    assert_eq!(writer.bytes, b"a");
+    assert_eq!(pending.await.unwrap(), Err(Error::OutcomeUnknown));
+    assert!(f.session.info().input.uncertain);
+    let ttl = Duration::from_secs(10);
+    assert!(f.session.give(f.bridge, ttl, true).is_err());
+    assert!(f.session.take().uncertain);
+    f.session.give(f.bridge, ttl, true).unwrap();
+    assert_eq!(f.session.current().core.input_lease().unwrap().next_seq, 1);
+}
+
+#[tokio::test]
+async fn queued_actions_cannot_survive_cancellation_or_a_handoff() {
+    let mut f = Fixture::new();
+    let mut bytes = vec![];
+    let pending = f.send();
+    let action = f.writes.recv().await.unwrap();
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    action.dispatch(&mut bytes).unwrap();
+    assert_eq!(f.session.current().core.input_lease().unwrap().next_seq, 1);
+    let pending = f.send();
+    let action = f.writes.recv().await.unwrap();
+    f.session.take();
+    action.dispatch(&mut bytes).unwrap();
+    assert_eq!(pending.await.unwrap(), Err(Error::LeaseExpired));
+    let controller = f.session.attach(false).unwrap();
+    let status = controller.input_status();
+    let paste = Action::Paste {
+        attachment_id: controller.id.to_string(),
+        generation: status.generation,
+        text: "unsent".into(),
+    };
+    let (tx, rx) = oneshot::channel();
+    let action = WriteAction::Human {
+        session: Arc::downgrade(&f.session),
+        controller: controller.id,
+        action: paste,
+        done: tx,
+    };
+    f.session
+        .give(f.bridge, Duration::from_secs(30), false)
+        .unwrap();
+    f.session.take();
+    action.dispatch(&mut bytes).unwrap();
+    assert!(rx.await.unwrap().is_err());
+    assert!(bytes.is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_after_dispatch_is_not_an_interrupt_or_a_retry() {
+    let f = Fixture::new();
+    let command = Command::new(f.grant, f.request()).unwrap();
+    let mut guard = DispatchGuard::new(&f.session);
+    let phase = guard.phase.clone();
+    let mut writer = ShortWriter {
+        bytes: vec![],
+        interrupt: || {
+            assert_eq!(guard.cancel(), Error::OutcomeUnknown);
+            assert!(f.session.info().input.uncertain);
+            Ok(())
+        },
+    };
+    command.dispatch(&f.session, &mut writer, &phase).unwrap();
+    assert_eq!(writer.bytes, b"abc\r\n");
+    assert!(f.session.info().input.uncertain);
+}
+
+#[test]
+fn all_named_keys_encode_in_the_current_grid_mode() {
+    use NamedKey::*;
+    for (key, byte) in [
+        (Space, 32),
+        (Enter, 13),
+        (Escape, 27),
+        (Tab, 9),
+        (Backspace, 127),
+        (CtrlC, 3),
+        (CtrlD, 4),
+    ] {
+        assert_eq!(named_key(key).encode(false).unwrap(), [byte]);
+    }
+    for (key, byte) in [(Up, b'A'), (Down, b'B'), (Right, b'C'), (Left, b'D')] {
+        assert_eq!(named_key(key).encode(false).unwrap(), [27, b'[', byte]);
+        assert_eq!(named_key(key).encode(true).unwrap(), [27, b'O', byte]);
+    }
+}

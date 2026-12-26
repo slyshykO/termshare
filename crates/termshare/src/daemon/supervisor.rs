@@ -1,6 +1,6 @@
 //! Blocking PTY calls stay off the Tokio runtime.
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread,
     time::Duration,
@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use portable_pty::{PtySize, native_pty_system};
 use tokio::sync::{mpsc as async_queue, oneshot};
 
+use super::session::input::WriteAction;
 use crate::ipc::wire::Launch;
 
 pub enum Output {
@@ -29,11 +30,6 @@ pub struct Resize {
 pub enum Control {
     Stop,
     Resize(Resize),
-}
-
-pub struct WriteAction {
-    pub bytes: Vec<u8>,
-    pub done: Option<oneshot::Sender<io::Result<()>>>,
 }
 
 pub struct Workers {
@@ -89,15 +85,7 @@ fn supervise(
         .name("pty-writer".into())
         .spawn(move || {
             while let Some(action) = writes.blocking_recv() {
-                if action.done.as_ref().is_some_and(oneshot::Sender::is_closed) {
-                    continue;
-                }
-                let result = writer.write_all(&action.bytes);
-                let failed = result.is_err();
-                if let Some(done) = action.done {
-                    let _ = done.send(result);
-                }
-                if failed {
+                if action.dispatch(&mut writer).is_err() {
                     let _ = writer_events.blocking_send(Output::Failed);
                     break;
                 }

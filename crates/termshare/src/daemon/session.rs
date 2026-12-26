@@ -16,17 +16,17 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::supervisor::{self, Control, Output, Resize, WriteAction};
+use super::supervisor::{self, Control, Output, Resize};
 use crate::{
-    ipc::wire::Action,
     ipc::wire::{Info, Launch, LogPage},
     terminal::{
         display::{Grid, Snapshot},
-        keys,
         projection::Projection,
     },
 };
+use input::{InputState, WriteAction};
 
+pub(super) mod input;
 mod observation;
 
 struct Data {
@@ -34,6 +34,7 @@ struct Data {
     grid: Grid,
     controller: Option<Uuid>,
     viewers: usize,
+    input: InputState,
 }
 
 pub struct Handle {
@@ -54,6 +55,16 @@ impl Handle {
         let (name, cols, rows, serial) =
             (launch.name.clone(), launch.cols, launch.rows, launch.serial);
         let workers = supervisor::start(launch).await?;
+        Self::from_workers(workers, name, cols, rows, serial)
+    }
+
+    fn from_workers(
+        workers: supervisor::Workers,
+        name: String,
+        cols: u16,
+        rows: u16,
+        serial: bool,
+    ) -> Result<Arc<Self>> {
         let mut core = Session::new(DEFAULT_CAPACITY);
         core.transition(Event::Started)?;
         let (finished, done) = watch::channel(None);
@@ -68,6 +79,7 @@ impl Handle {
                 grid: Grid::new(cols, rows, serial),
                 controller: None,
                 viewers: 0,
+                input: InputState::default(),
             }),
             control: workers.control,
             input: workers.input,
@@ -127,7 +139,7 @@ impl Handle {
                         && core.state() == State::Running
                         && let Some(input) = self.input.upgrade()
                     {
-                        let _ = input.try_send(WriteAction { bytes, done: None });
+                        let _ = input.try_send(WriteAction::Reply(bytes));
                     }
                 }
                 Output::Resized(resize) => {
@@ -167,6 +179,7 @@ impl Handle {
         if core.child_exit().is_none() && matches!(core.state(), State::Running | State::Draining) {
             core.transition(Event::Stop).unwrap();
             let _ = self.control.try_send(Control::Stop);
+            self.publish();
         }
     }
 
@@ -183,8 +196,7 @@ impl Handle {
     }
 
     pub fn info(&self) -> Info {
-        let data = self.state.lock().unwrap();
-        self.describe(&data)
+        self.describe(&self.current())
     }
 
     fn describe(&self, data: &Data) -> Info {
@@ -214,7 +226,11 @@ impl Handle {
             incomplete: transcript.capture() == Capture::Incomplete,
             viewers: data.viewers,
             shared: core.is_shared(),
-            writer: data.controller.map(|_| "human".into()),
+            writer: core
+                .input_lease()
+                .map(|lease| lease.holder.0.to_string())
+                .or_else(|| data.controller.map(|_| "human".into())),
+            input: data.status(),
         }
     }
 
@@ -261,10 +277,6 @@ impl Handle {
             changes: self.revision.subscribe(),
         })
     }
-
-    pub fn take(&self) {
-        self.state.lock().unwrap().core.take_input();
-    }
 }
 
 /// Dropping the connection (including on errors) releases only its own rights.
@@ -282,6 +294,7 @@ impl Drop for Attachment {
         if data.controller == Some(self.id) {
             data.controller = None;
             data.core.set_controller_attached(false);
+            self.session.publish();
         }
     }
 }
@@ -329,41 +342,7 @@ impl Attachment {
         Ok(())
     }
 
-    pub async fn input(&self, action: Action) -> Result<()> {
-        let (done, reply) = oneshot::channel();
-        {
-            let mut data = self.session.state.lock().unwrap();
-            ensure!(data.controller == Some(self.id), "read-only viewer");
-            if matches!(action, Action::Take { .. }) {
-                data.core.take_input();
-                return Ok(());
-            }
-            ensure!(
-                data.core.state() == State::Running,
-                "session no longer running"
-            );
-            ensure!(
-                data.core.input_lease().is_none(),
-                "take input before typing"
-            );
-            let screen = data.grid.screen();
-            let bytes = match action {
-                Action::Key { key, .. } => key.encode(screen.application_cursor())?,
-                Action::Paste { text, .. } => keys::paste(text, screen.bracketed_paste())?,
-                _ => anyhow::bail!("invalid input event"),
-            };
-            let input = self.session.input.upgrade().context("writer stopped")?;
-            input
-                .try_send(WriteAction {
-                    bytes,
-                    done: Some(done),
-                })
-                .map_err(|_| anyhow::anyhow!("writer busy"))?;
-        }
-        timeout(Duration::from_secs(2), reply)
-            .await
-            .context("write outcome unknown")?
-            .context("writer stopped")??;
-        Ok(())
+    pub fn input_status(&self) -> crate::ipc::wire::InputStatus {
+        self.session.current().status()
     }
 }

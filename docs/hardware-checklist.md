@@ -11,6 +11,8 @@ Record the OS build, client version, adapter, firmware and observed bytes for ea
 
 ## Live sessions
 
+For the [RP2040-Zero fixture](../hardware/rp2040-zero/README.md), use the opt-in counted ping and Space check. This exercises the USB CDC path. Electrical UART timing and control lines still need a separate adapter check.
+
 - [ ] Run a shell and SSH session. Check Unicode, control keys, resize and terminal restoration.
 - [ ] Use a second adapter or loopback to measure UART bytes during startup, detach, reattach and bridge restart. Expect no unsolicited input.
 - [ ] Compare Space, CR, LF, CRLF and Ctrl+C on the wire for every supported client.

@@ -25,6 +25,7 @@ use crate::{
 struct Pending {
     cancel: CancellationToken,
     waiting: bool,
+    writing: bool,
 }
 
 // Queue only small descriptors, never pages or grids. Bind each session
@@ -39,6 +40,7 @@ enum Query {
     Read(ReadArgs),
     Screen,
     Wait(Result<Wait, Error>),
+    Write(Result<termshare_core::policy::Receipt, Error>),
 }
 
 async fn prepare(
@@ -53,6 +55,8 @@ async fn prepare(
         Agent::ReadOutput(args) => &args.session_id,
         Agent::ReadScreen(args) => &args.session_id,
         Agent::WaitFor(args) => &args.session_id,
+        Agent::SendInput(args) => &args.session_id,
+        Agent::SendKey(args) => &args.session_id,
         Agent::Cancel { .. } => unreachable!(),
     };
     // Full IDs only. Unknown and unshared sessions are indistinguishable.
@@ -66,6 +70,9 @@ async fn prepare(
         Agent::ReadOutput(args) => Query::Read(args),
         Agent::ReadScreen(_) => Query::Screen,
         Agent::WaitFor(args) => Query::Wait(session.wait_for(grant, args).await),
+        Agent::SendInput(_) | Agent::SendKey(_) => {
+            Query::Write(session.write(grant, operation).await)
+        }
         _ => unreachable!(),
     };
     Ok(Work::Scoped(Arc::downgrade(&session), grant, query))
@@ -111,6 +118,9 @@ impl Work {
                     Query::Read(args) => session.read(grant, args).map(|page| json!(page)),
                     Query::Screen => session.screen(grant).map(|screen| json!(screen)),
                     Query::Wait(result) => result.map(|wait| json!(wait)),
+                    Query::Write(result) => {
+                        result.map(|receipt| json!(crate::mcp::types::Receipt::from(receipt)))
+                    }
                 };
                 let bytes = encode(id, result.map(Outcome::Ok).unwrap_or_else(Outcome::from))?;
                 // Check after potentially expensive grid rendering and JSON encoding.
@@ -159,6 +169,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             let Request { id, operation, .. } = request;
             let mut active = pending.lock().unwrap();
             ensure!(!active.contains_key(&id), "duplicate request ID");
+            let writing = operation.is_write();
             let waiting = matches!(operation, Agent::WaitFor(_));
             let work = if let Agent::Cancel { request_id } = operation {
                 if let Some(call) = active.get(&request_id) {
@@ -176,6 +187,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     Pending {
                         cancel: cancel.clone(),
                         waiting,
+                        writing,
                     },
                 );
                 tasks.push(async move {
@@ -195,13 +207,20 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let writer = async {
         while let Some((id, work)) = rx.recv().await {
             let mut bytes = work.dispatch(&id, registry, bridge).await?;
-            if pending
+            if let Some(call) = pending
                 .lock()
                 .unwrap()
                 .remove(&id)
-                .is_some_and(|p| p.cancel.is_cancelled())
+                .filter(|p| p.cancel.is_cancelled())
             {
-                bytes = encode(&id, cancelled())?;
+                bytes = encode(
+                    &id,
+                    if call.writing {
+                        Error::OutcomeUnknown.into()
+                    } else {
+                        cancelled()
+                    },
+                )?;
             }
             timeout(CALL_TIMEOUT, output.send(bytes)).await??;
         }

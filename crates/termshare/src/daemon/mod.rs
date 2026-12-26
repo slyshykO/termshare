@@ -158,13 +158,27 @@ impl Daemon {
     async fn dispatch(&self, operation: Owner) -> Result<Value> {
         match operation {
             Owner::Attach { .. } => unreachable!("attach takes ownership of the stream"),
-            Owner::Take { session_id } => {
-                self.registry.lock().await.lookup(&session_id)?.take();
-                Ok(Value::Null)
-            }
+            Owner::Take { session_id } => Ok(json!(
+                self.registry.lock().await.lookup(&session_id)?.take()
+            )),
             Owner::Ping {} => Ok(
                 json!({"pid":process::id(), "sessions":self.registry.lock().await.sessions.len()}),
             ),
+            Owner::Give {
+                session_id,
+                bridge_id,
+                ttl_ms,
+                allow_detached,
+            } => {
+                let registry = self.registry.lock().await;
+                let id = registry.bridge(&bridge_id)?;
+                registry.lookup(&session_id)?.give(
+                    id,
+                    Duration::from_millis(ttl_ms),
+                    allow_detached,
+                )?;
+                Ok(Value::Null)
+            }
             Owner::Agents {} => Ok(json!(self.registry.lock().await.agents())),
             Owner::Share {
                 session_id,
@@ -174,10 +188,9 @@ impl Daemon {
             } => {
                 let registry = self.registry.lock().await;
                 let id = registry.bridge(&bridge_id)?;
-                registry
-                    .lookup(&session_id)?
-                    .share(id, ShareOptions { history, screen })?;
-                Ok(Value::Null)
+                let session = registry.lookup(&session_id)?;
+                session.share(id, ShareOptions { history, screen })?;
+                Ok(json!(session.info().input))
             }
             Owner::Revoke {
                 session_id,
@@ -185,8 +198,9 @@ impl Daemon {
             } => {
                 let registry = self.registry.lock().await;
                 let id = registry.bridge(&bridge_id)?;
-                registry.lookup(&session_id)?.revoke(id);
-                Ok(Value::Null)
+                let session = registry.lookup(&session_id)?;
+                session.revoke(id);
+                Ok(json!(session.info().input))
             }
             Owner::Create(launch) => {
                 let _startup = timeout(HELLO_TIMEOUT, self.startup.lock())
@@ -247,7 +261,9 @@ async fn respond<S: AsyncWrite + Unpin>(
     let result = match result {
         Ok(value) => Outcome::Ok(value),
         Err(error) => Outcome::Error {
-            code: if error.to_string().starts_with("busy:") {
+            code: if error.to_string() == session::input::BLOCKED {
+                "input_blocked"
+            } else if error.to_string().starts_with("busy:") {
                 "busy"
             } else {
                 "owner_error"

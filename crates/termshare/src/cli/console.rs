@@ -29,7 +29,7 @@ pub fn size() -> Result<(u16, u16)> {
 }
 
 pub struct Console {
-    pub events: mpsc::Receiver<io::Result<Event>>,
+    pub events: mpsc::Receiver<(std::time::Instant, io::Result<Event>)>,
     #[cfg(windows)]
     original: windows::Modes,
     raw: bool,
@@ -65,7 +65,12 @@ impl Console {
                         Err(error) => Err(error),
                     };
                     let failed = event.is_err();
-                    if tx.blocking_send(event).is_err() || failed {
+                    // Mark acquisition time before a full queue can block the reader.
+                    if tx
+                        .blocking_send((std::time::Instant::now(), event))
+                        .is_err()
+                        || failed
+                    {
                         return;
                     }
                 }

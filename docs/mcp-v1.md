@@ -1,6 +1,6 @@
 # MCP v1
 
-The [M4 bridge](../crates/termshare/src/mcp) runs as `termshare mcp --label codex`. Launch one process per client with stdin and stdout piped. Each line on stdout is a JSON-RPC message. Diagnostics go to stderr. The Rust MCP SDK handles discovery and request metadata for 2026-07-28 and initialization for 2025-11-25.
+The [M5 bridge](../crates/termshare/src/mcp) runs as `termshare mcp --label codex`. Launch one process per client with stdin and stdout piped. Each line on stdout is a JSON-RPC message. Diagnostics go to stderr. The Rust MCP SDK handles discovery and request metadata for 2026-07-28 and initialization for 2025-11-25.
 
 ## Grant access
 
@@ -28,6 +28,28 @@ Use decimal strings for absolute UTF-8 byte offsets. Each call has its own curso
 
 On `matched`, `next` follows the first match. On `timeout` it preserves a potential partial match. On `gap` it points to the earliest retained text. On `eof` the final output has been scanned. Use the original cursor with `read_output` to inspect the surrounding text. The `incomplete` flag reports a capture failure.
 
-Results carry the same JSON in text and `structuredContent`, either `{"data": ...}` or `{"error":{"code":"...","message":"..."}}` with `isError` set. Unknown and private sessions both return `not_found`. The catalog remains available when the daemon is down. On `daemon_unavailable`, start the daemon and repeat the grant procedure. No tool can create a session, grant permissions, send input or stop a child.
+Results carry the same JSON in text and `structuredContent`, either `{"data": ...}` or `{"error":{"code":"...","message":"..."}}` with `isError` set. Unknown and private sessions both return `not_found`. The catalog remains available when the daemon is down. On `daemon_unavailable`, start the daemon and repeat the grant procedure. No tool can create a session, grant permissions or stop a child.
+
+## Controlled input
+
+The owner first runs `termshare share SESSION BRIDGE`, then `termshare give SESSION BRIDGE --for 60s` at a clean prompt. The duration is 1–300 seconds. The owner may explicitly add `--allow-detached` to allow a turn without a controller. During a turn only the holding bridge sees `lease` on its `list_sessions` entry. Use its `lease_id`, `next_seq` (initially 1) and `remaining_ms`. Use a fresh list after any handoff. Never infer permission from a label or terminal text.
+
+| Tool | Additional fields | Effect |
+| --- | --- | --- |
+| `send_input` | `text`, optional `ending` | Nonempty UTF-8 text without C0, C1 or DEL. Choose `none` (default), `cr`, `lf` or `crlf`. The whole action must fit in 4096 bytes. |
+| `send_key` | `key` | One of `Enter`, `Space`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `CtrlC` or `CtrlD`. Arrows follow the current cursor mode. CtrlC sends a keypress. |
+
+For example, at an authorized shell prompt the client could call `send_input` with
+
+```json
+{"session_id":"53cdfab5-469f-47a1-b74a-bc13777702bc","lease_id":"9c372c05-0846-45bc-9da4-f60b03d6a8ab","seq":1,"text":"echo ready","ending":"cr"}
+```
+
+A successful receipt such as `{"data":{"seq":1,"written_bytes":11,"before":"500"}}` confirms all bytes reached the PTY writer. Use `before` with `wait_for` or `read_output` to inspect fast replies. Device delivery and command execution need independent confirmation.
+
+- Wait for a receipt before starting another action. An identical retry of the latest sequence on a valid lease returns the same receipt or `in_progress`. A different payload, a skipped number or an older sequence returns `sequence_conflict`.
+- On `busy`, inspect outstanding work. On `write_denied` or `lease_expired`, refresh the list and contact the owner. Never guess a sequence to repeat an uncertain command.
+- Cancelling a request sends no keystrokes. A write already dispatched may finish even after takeover. On `outcome_unknown` or a lost response, stop sending and have the owner inspect the device and command line. After a partial or timed-out write, run `termshare take SESSION` once the writer has returned, then explicitly grant a new turn if appropriate.
+- The foreground daemon reports write metadata on stderr, including time, session and bridge IDs, byte count, sequence and result. It omits command contents.
 
 The [integration test](../crates/termshare/tests/mcp.rs) runs both protocol versions against a private daemon and validates responses against the exported [tool schemas](../Termshare_Implementation_Plan.md#10-mcp-tools-and-schemas). Run it with `cargo test --locked --test mcp`.

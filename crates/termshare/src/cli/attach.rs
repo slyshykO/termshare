@@ -40,6 +40,7 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
         prefix,
         pending: false,
         notice: "",
+        input: InputStatus::default(),
     };
     let mut stream = client.into_stream();
     let mut frames = Frames::default();
@@ -52,6 +53,7 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
     // Install signal handlers synchronously *before* changing the terminal.
     let interrupt = interrupt()?;
     tokio::pin!(interrupt);
+    let mut accept_from = std::time::Instant::now();
     let mut console = Console::enter()?;
     Console::draw("", size, &local.status())?;
     loop {
@@ -65,8 +67,14 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
             _ = std::future::ready(()),
                 if resync && resize.is_none() && outstanding.is_none() => Wake::Resync,
             message = receive(&mut stream) => Wake::Server(message?),
-            event = console.events.recv(), if outstanding.is_none() && !resync =>
-                Wake::Terminal(event.context("terminal input stopped")??),
+            event = console.events.recv(), if outstanding.is_none() && !resync => {
+                let (captured,event) = event.context("terminal input stopped")?;
+                let event = event?;
+                if captured < accept_from && matches!(event, Event::Key(_) | Event::Paste(_)) {
+                    continue;
+                }
+                Wake::Terminal(event)
+            },
         };
         let action = match wake {
             Wake::Resize => {
@@ -91,12 +99,26 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
                     reply.v == VERSION && reply.id == id,
                     "unexpected attachment reply"
                 );
-                if let Outcome::Error { message, .. } = reply.result {
-                    bail!("{message}");
-                }
+                let response = match reply.result {
+                    Outcome::Ok(value) => value,
+                    Outcome::Error { code, message } => {
+                        if code == "input_blocked" {
+                            local.notice = "Input ignored during handoff.";
+                            Console::draw("", size, &local.status())?;
+                            continue;
+                        }
+                        bail!("{message}");
+                    }
+                };
                 match kind {
                     Sent::Detach => return Ok(()),
                     Sent::Take => {
+                        // Apply the handoff before inviting the user to type,
+                        // even if the next display frame hasn't arrived.
+                        if local.input.holder.is_some() {
+                            accept_from = std::time::Instant::now();
+                        }
+                        local.input = serde_json::from_value(response)?;
                         local.notice = "Input reclaimed. Check for partially typed input.";
                         Console::draw("", size, &local.status())?;
                     }
@@ -110,6 +132,20 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
                     "unexpected display event"
                 );
                 match event.change {
+                    Change::Input(status) => {
+                        if status.holder != local.input.holder {
+                            local.notice = if status.holder.is_none() {
+                                // Do not replay typing buffered during an agent turn.
+                                accept_from = std::time::Instant::now();
+                                local.pending = false;
+                                "Input reclaimed. Check for partially typed input."
+                            } else {
+                                ""
+                            };
+                        }
+                        local.input = status;
+                        Console::draw("", size, &local.status())?;
+                    }
                     Change::Exit {
                         exit_code,
                         incomplete,
@@ -211,14 +247,34 @@ struct Local {
     prefix: char,
     pending: bool,
     notice: &'static str,
+    input: InputStatus,
 }
 
 impl Local {
     fn status(&self) -> String {
-        let role = if self.view { "VIEW ONLY" } else { "CONTROL" };
+        let role = if let Some(holder) = &self.input.holder {
+            format!(
+                "AGENT {} {}s",
+                holder.chars().take(8).collect::<String>(),
+                self.input.remaining_secs
+            )
+        } else if self.view {
+            "VIEW ONLY".into()
+        } else {
+            "CONTROL".into()
+        };
         let prefix = self.prefix;
         if self.pending {
             format!(" {role} | Ctrl+{prefix} ...  d detach  t take  ? help  Esc cancel")
+        } else if self.input.uncertain {
+            format!(" {role} | Write outcome unknown. Inspect device, then take input.")
+        } else if self.input.in_flight && self.input.holder.is_none() {
+            format!(" {role} | A dispatched write may still finish. Check input.")
+        } else if self.input.holder.is_some() && !self.view {
+            format!(
+                " {role} | {}Ctrl+{prefix} t take  Ctrl+{prefix} d detach",
+                self.notice
+            )
         } else if !self.notice.is_empty() {
             format!(" {role} | {}", self.notice)
         } else {
@@ -233,12 +289,17 @@ impl Local {
             if self.view {
                 return None;
             }
+            if self.input.holder.is_some() {
+                self.notice = "Paste ignored. ";
+                return None;
+            }
             if text.len() + 12 > MAX_INPUT {
                 self.notice = "Paste too large (64 KiB including delimiters)";
                 return None;
             }
             return Some(Action::Paste {
                 attachment_id,
+                generation: self.input.generation,
                 text,
             });
         }
@@ -272,7 +333,15 @@ impl Local {
             self.notice = "Read-only. Use the prefix then d to detach.";
             return None;
         }
-        Some(Action::Key { attachment_id, key })
+        if self.input.holder.is_some() {
+            self.notice = "Key ignored. ";
+            return None;
+        }
+        Some(Action::Key {
+            attachment_id,
+            generation: self.input.generation,
+            key,
+        })
     }
 }
 
@@ -338,6 +407,7 @@ mod tests {
             prefix: ']',
             pending: false,
             notice: "",
+            input: InputStatus::default(),
         };
         let prefix = Event::Key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::CONTROL));
         let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));

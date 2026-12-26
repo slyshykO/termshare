@@ -14,7 +14,7 @@ use termshare_core::ids::is_valid_name;
 #[command(
     version = env!("GIT_VERSION"),
     about,
-    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then d to detach, or Ctrl+] then ? for help. Use 'termshare agents' to find a read-only MCP bridge."
+    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then d to detach, or Ctrl+] then ? for help. Use 'termshare agents' to find a connected MCP bridge."
 )]
 enum Command {
     /// Manage the per-user daemon.
@@ -92,6 +92,7 @@ enum Command {
         /// Lease duration from 1s to 300s.
         #[arg(long = "for", value_name = "DURATION", value_parser = lease_seconds)]
         seconds: u16,
+        /// Allow agent input without a controller, even after its disconnect.
         #[arg(long)]
         allow_detached: bool,
     },

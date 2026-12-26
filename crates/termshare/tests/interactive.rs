@@ -246,6 +246,30 @@ fn main() -> Result<()> {
     view.input.write_all(b"x")?;
     view.wait("Read-only")?;
     view.resize(72, 20)?;
+    let mut bridge = Command::new(EXE)
+        .env("TERMSHARE_RUNTIME_DIR", test.0.path().join("runtime"))
+        .args(["mcp", "--label", "observer"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let start = Instant::now();
+    let bridge_id = loop {
+        let agents: Value = serde_json::from_str(&test.cli(&["agents", "--json"])?)?;
+        if let Some(id) = agents[0]["bridge_id"].as_str() {
+            break id.to_owned();
+        }
+        ensure!(start.elapsed() < TIMEOUT, "MCP connection timed out");
+        thread::sleep(Duration::from_millis(25));
+    };
+    test.cli(&["share", "fixture", &bridge_id])?;
+    test.cli(&["give", "fixture", &bridge_id, "--for", "30s"])?;
+    owner.wait("AGENT")?;
+    owner.input.write_all(b"x")?;
+    owner.wait("Key ignored")?;
+    owner.input.write_all(b"\x1dt")?;
+    owner.wait("Input reclaimed")?;
+    test.wait(|i| i["writer"] == "human")?;
     owner.input.write_all(b" ")?;
     owner.wait("key-1-20 92x25")?;
     view.wait("key-1-20")?;
@@ -254,11 +278,15 @@ fn main() -> Result<()> {
     test.wait(|i| i["cols"] == 88 && i["rows"] == 23)?;
     owner.input.write_all(b"\x03")?;
     owner.wait("key-2-03 88x23")?;
+    test.cli(&["give", "fixture", &bridge_id, "--for", "30s"])?;
+    owner.wait("AGENT")?;
     owner.input.write_all(b"\x1d")?;
     owner.wait("Esc cancel")?;
     owner.input.write_all(b"d")?;
     owner.finish(true)?;
     test.wait(|i| i["viewers"] == 1 && i["writer"].is_null())?;
+    drop(bridge.stdin.take());
+    bridge.wait()?;
     let mut second = Client::open(&test, &["attach", "fixture"])?;
     second.wait("key-2-03")?;
     second.input.write_all(b"\x1dt")?;

@@ -51,6 +51,28 @@ pub struct Lease {
     pub holder: BridgeId,
     pub expires_at: Duration,
     pub allow_detached: bool,
+    pub next_seq: u32,
+}
+
+/// Identity is the logical action, independent of the current cursor mode.
+/// A named Space is distinct from a text request containing a single space.
+#[derive(Clone, Eq, PartialEq)]
+pub enum Payload {
+    Text(Vec<u8>),
+    Key(u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Receipt {
+    pub seq: u32,
+    pub written_bytes: usize,
+    pub before: Offset,
+}
+
+struct LastWrite {
+    payload: Payload,
+    receipt: Receipt,
+    complete: bool,
 }
 
 #[derive(Default)]
@@ -59,18 +81,24 @@ pub(crate) struct Policy {
     generation: u64,
     controller_attached: bool,
     lease: Option<Lease>,
+    last: Option<LastWrite>,
 }
 
 impl Policy {
+    fn take(&mut self) -> Option<Lease> {
+        self.last = None;
+        self.lease.take()
+    }
+
     pub(crate) fn expire(&mut self, now: Duration) {
         if self.lease.is_some_and(|lease| now >= lease.expires_at) {
-            self.lease = None;
+            self.take();
         }
     }
 
     fn release(&mut self, bridge: BridgeId) {
         if self.lease.is_some_and(|lease| lease.holder == bridge) {
-            self.lease = None;
+            self.take();
         }
     }
 }
@@ -170,6 +198,7 @@ impl Session {
             holder: grant.bridge,
             expires_at: self.now.checked_add(ttl).ok_or(Error::Overflow)?,
             allow_detached,
+            next_seq: 1,
         };
         self.policy.lease = Some(lease);
         Ok(lease)
@@ -188,6 +217,97 @@ impl Session {
     }
 
     pub fn take_input(&mut self) -> Option<Lease> {
-        self.policy.lease.take()
+        self.policy.take()
+    }
+
+    pub fn remaining(&self, lease: Lease) -> Duration {
+        lease.expires_at.saturating_sub(self.now)
+    }
+
+    /// Check authority before even looking at the cached request. The caller
+    /// checks once at admission and again under the lock at writer dispatch.
+    pub fn check_write(
+        &self,
+        grant: Grant,
+        id: LeaseId,
+        seq: u32,
+        payload: &Payload,
+    ) -> Result<Option<Receipt>, Error> {
+        self.authorize(grant)?;
+        if self.state() != State::Running {
+            return Err(Error::SessionExited);
+        }
+        let lease = self.input_lease().ok_or(Error::LeaseExpired)?;
+        if grant.bridge != lease.holder {
+            return Err(Error::WriteDenied);
+        }
+        if lease.id != id || self.now >= lease.expires_at {
+            return Err(Error::LeaseExpired);
+        }
+        if let Some(last) = &self.policy.last {
+            if last.receipt.seq == seq {
+                if last.payload != *payload {
+                    return Err(Error::SequenceConflict);
+                }
+                return if last.complete {
+                    Ok(Some(last.receipt))
+                } else {
+                    Err(Error::InProgress)
+                };
+            }
+            if !last.complete && seq == lease.next_seq {
+                return Err(Error::WriterBusy);
+            }
+        }
+        if seq != lease.next_seq {
+            return Err(Error::SequenceConflict);
+        }
+        Ok(None)
+    }
+
+    /// Reserve exactly one sequence and capture the cursor before releasing
+    /// the session lock. Only the single PTY writer may call this method.
+    pub fn reserve_write(
+        &mut self,
+        grant: Grant,
+        id: LeaseId,
+        seq: u32,
+        payload: Payload,
+        len: usize,
+    ) -> Result<Receipt, Error> {
+        if self.check_write(grant, id, seq, &payload)?.is_some() {
+            return Err(Error::SequenceConflict);
+        }
+        if !(1..=4096).contains(&len) {
+            return Err(Error::InvalidInput);
+        }
+        let receipt = Receipt {
+            seq,
+            written_bytes: len,
+            before: self.transcript.end(),
+        };
+        self.policy.last = Some(LastWrite {
+            payload,
+            receipt,
+            complete: false,
+        });
+        // The last representable sequence can finish, but never wrap.
+        self.policy.lease.as_mut().unwrap().next_seq = seq.saturating_add(1);
+        Ok(receipt)
+    }
+
+    pub fn finish_write(&mut self, id: LeaseId, seq: u32, success: bool) {
+        if self.input_lease().is_none_or(|lease| lease.id != id) {
+            return;
+        }
+        if let Some(last) = &mut self.policy.last
+            && last.receipt.seq == seq
+            && !last.complete
+        {
+            last.complete = true;
+            if !success || seq == u32::MAX {
+                self.take_input();
+            }
+        }
     }
 }

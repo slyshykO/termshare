@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env, fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -12,6 +12,9 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(12);
+
+#[path = "mcp/board.rs"]
+mod board;
 
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
@@ -147,14 +150,31 @@ impl Bridge {
             assert_eq!(result["ttlMs"], 0);
         }
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
-            assert!(["list_sessions", "read_screen", "read_output", "wait_for"].contains(&name));
-            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            let write = matches!(name, "send_input" | "send_key");
+            assert!(
+                write
+                    || ["list_sessions", "read_screen", "read_output", "wait_for"].contains(&name)
+            );
+            assert_eq!(tool["annotations"]["readOnlyHint"], !write);
+            if write {
+                assert_eq!(tool["annotations"]["idempotentHint"], false);
+                assert_eq!(tool["annotations"]["destructiveHint"], true);
+                assert_eq!(tool["annotations"]["openWorldHint"], true);
+            }
             let input = &tool["inputSchema"];
             assert_eq!(input["type"], "object");
             assert_eq!(input["additionalProperties"], false);
+            if name == "send_input" {
+                assert_eq!(input["properties"]["ending"]["default"], "none");
+                let valid = jsonschema::validator_for(input).unwrap();
+                let mut sample = json!({"session_id":"6ba1409e-9531-4486-a714-594d8dff5fe3","lease_id":"9c372c05-0846-45bc-9da4-f60b03d6a8ab","seq":1,"text":"hello"});
+                assert!(valid.is_valid(&sample));
+                sample["text"] = json!("no\n");
+                assert!(!valid.is_valid(&sample));
+            }
             if name == "read_output" {
                 assert_eq!(input["properties"]["max_bytes"]["default"], 4096);
             }
@@ -251,6 +271,29 @@ impl Drop for Bridge {
 }
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--rp2040-zero") {
+        return board::run(
+            &env::args()
+                .nth(2)
+                .expect("specify the fixture's serial port"),
+        );
+    }
+    if env::args().nth(1).as_deref() == Some("--input-child") {
+        crossterm::terminal::enable_raw_mode().unwrap();
+        let mut wire = fs::File::create("received").unwrap();
+        println!("input-ready");
+        io::stdout().flush().unwrap();
+        let mut byte = [0];
+        while io::stdin().read_exact(&mut byte).is_ok() {
+            wire.write_all(&byte).unwrap();
+            println!("received-{:02x}", byte[0]);
+            io::stdout().flush().unwrap();
+            if byte[0] == b'!' {
+                break;
+            }
+        }
+        return;
+    }
     if env::args().nth(1).as_deref() == Some("--child") {
         return child();
     }
@@ -412,7 +455,126 @@ fn main() {
     assert_eq!(reconnected["sessions"], json!([]));
     a.close();
     b.close();
-    println!("M4 passed with two isolated MCP clients, real PTY output and bridge restarts");
+    check_input(&rt);
+    println!("M4 and M5 passed with two isolated MCP clients, real PTY output and bridge restarts");
+}
+
+fn check_input(rt: &Runtime) {
+    let exe = env::current_exe().unwrap();
+    let id = rt.ok(&[
+        "run",
+        "--name",
+        "uart",
+        "--serial",
+        "--detached",
+        "--",
+        exe.to_str().unwrap(),
+        "--input-child",
+    ]);
+    until(|| rt.ok(&["log", "uart"]).contains("input-ready"));
+    let mut a = Bridge::open(rt, true);
+    let mut b = Bridge::open(rt, false);
+    let aid = a.list()["bridge_id"].as_str().unwrap().to_owned();
+    let bid = b.list()["bridge_id"].as_str().unwrap().to_owned();
+    let denied = |args: &[&str]| {
+        assert!(
+            !rt.cli().args(args).output().unwrap().status.success(),
+            "{args:?}"
+        )
+    };
+    let give = ["give", "uart", &aid, "--for", "30s", "--allow-detached"];
+    denied(&give);
+    rt.ok(&["share", "uart", &aid]);
+    rt.ok(&["share", "uart", &bid]);
+    denied(&give[..5]);
+    denied(&["give", "uart", &aid, "--for", "301s", "--allow-detached"]);
+    rt.ok(&give);
+    denied(&["give", "uart", &bid, "--for", "30s", "--allow-detached"]);
+    let list = a.list();
+    let lease = &list["sessions"][0]["lease"];
+    assert_eq!(lease["next_seq"], 1);
+    assert!((1..=30000).contains(&lease["remaining_ms"].as_u64().unwrap()));
+    assert_eq!(rt.info()["writer"], aid);
+    assert!(b.list()["sessions"][0].get("lease").is_none());
+    let mut cmd = json!({"session_id":id,"lease_id":lease["lease_id"],"seq":1,"text":"m5-check","ending":"cr"});
+    assert_eq!(
+        b.call("send_input", cmd.clone())["error"]["code"],
+        "write_denied"
+    );
+    for bad in ["", "a\n", "a\u{7f}", "\u{9b}", "🙂".repeat(1024).as_str()] {
+        let mut args = cmd.clone();
+        args["text"] = json!(bad);
+        assert_eq!(
+            a.call("send_input", args)["error"]["code"],
+            "invalid_argument"
+        );
+    }
+    let one = a.begin("send_input", cmd.clone());
+    let two = a.begin("send_input", cmd.clone());
+    let first = a.receive();
+    let second = a.receive();
+    assert_ne!(first["id"], second["id"]);
+    for response in [&first, &second] {
+        assert!(response["id"] == one || response["id"] == two);
+        let result = a.check("send_input", response);
+        assert!(
+            result["data"]["written_bytes"] == 9 || result["error"]["code"] == "in_progress",
+            "{result}"
+        );
+    }
+    let receipt = a.call("send_input", cmd.clone());
+    assert_eq!(receipt["data"]["written_bytes"], 9);
+    assert_eq!(receipt["data"]["seq"], 1);
+    assert_eq!(receipt["data"]["before"], list["sessions"][0]["end"]);
+    let wait = json!({"session_id":id,"cursor":receipt["data"]["before"],"literal":"received-0d"});
+    assert_eq!(a.call("wait_for", wait)["data"]["status"], "matched");
+    assert_eq!(a.call("send_input", cmd.clone()), receipt);
+    cmd["text"] = json!("changed");
+    assert_eq!(
+        a.call("send_input", cmd.clone())["error"]["code"],
+        "sequence_conflict"
+    );
+    cmd["seq"] = json!(3);
+    assert_eq!(
+        a.call("send_input", cmd.clone())["error"]["code"],
+        "sequence_conflict"
+    );
+    assert_eq!(a.list()["sessions"][0]["lease"]["next_seq"], 2);
+    let key = json!({"session_id":id,"lease_id":lease["lease_id"],"seq":2,"key":"Space"});
+    let space = a.call("send_key", key.clone());
+    assert_eq!(space["data"]["written_bytes"], 1);
+    assert_eq!(space, a.call("send_key", key.clone()));
+    rt.ok(&["take", "uart"]);
+    assert_eq!(
+        a.call("send_key", key.clone())["error"]["code"],
+        "lease_expired"
+    );
+    rt.ok(&["give", "uart", &aid, "--for", "1s", "--allow-detached"]);
+    assert_eq!(
+        a.call("send_key", key.clone())["error"]["code"],
+        "lease_expired"
+    );
+    until(|| a.list()["sessions"][0].get("lease").is_none());
+    rt.ok(&give);
+    rt.ok(&["share", "uart", &aid]);
+    assert!(a.list()["sessions"][0].get("lease").is_none());
+    rt.ok(&give);
+    rt.ok(&["revoke", "uart", &aid]);
+    assert_eq!(a.call("send_key", key)["error"]["code"], "not_found");
+    rt.ok(&["share", "uart", &aid]);
+    rt.ok(&give);
+    a.close();
+    until(|| rt.info()["writer"].is_null());
+    rt.ok(&["give", "uart", &bid, "--for", "10s", "--allow-detached"]);
+    let last = b.list();
+    let args = json!({"session_id":id,"lease_id":last["sessions"][0]["lease"]["lease_id"],"seq":1,"text":"!"});
+    assert_eq!(b.call("send_input", args)["data"]["written_bytes"], 1);
+    until(|| rt.info()["state"] == "exited");
+    assert_eq!(
+        fs::read(rt.0.path().join("received")).unwrap(),
+        b"m5-check\r !"
+    );
+    b.close();
 }
 
 fn check_limits(bridge: &mut Bridge, id: &str) {
@@ -439,6 +601,7 @@ fn check_limits(bridge: &mut Bridge, id: &str) {
         "invalid_argument"
     );
     for params in [
+        json!({"name":"execute","arguments":{}}),
         json!({"name":"send_input","arguments":{}}),
         json!({"name":"list_sessions","arguments":{"role":"owner"}}),
     ] {

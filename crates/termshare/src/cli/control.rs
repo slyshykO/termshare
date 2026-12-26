@@ -17,7 +17,7 @@ use crate::{
     ipc::{
         self,
         client::Client,
-        wire::{BridgeInfo, Info, Launch, LogPage, Owner},
+        wire::{BridgeInfo, Info, InputStatus, Launch, LogPage, Owner},
     },
 };
 
@@ -65,13 +65,14 @@ pub(super) async fn execute(command: Command) -> Result<()> {
             attach::run(Client::connect().await?, session, view, prefix).await?;
         }
         Command::Take { session } => {
-            Client::connect()
+            let status = Client::connect()
                 .await?
-                .call::<()>(Owner::Take {
+                .call::<InputStatus>(Owner::Take {
                     session_id: session,
                 })
                 .await?;
             eprintln!("Input reclaimed. Check for partially typed input.");
+            warn_status(&status);
         }
         Command::List { json } => {
             let sessions: Vec<Info> = Client::connect().await?.call(Owner::List {}).await?;
@@ -122,8 +123,15 @@ pub(super) async fn execute(command: Command) -> Result<()> {
                     );
                     for grant in bridge.grants {
                         println!(
-                            "  {}  {}  history={}  screen={}",
-                            grant.session_id, grant.name, grant.history, grant.screen
+                            "  {}  {}  history={}  screen={}{}",
+                            grant.session_id,
+                            grant.name,
+                            grant.history,
+                            grant.screen,
+                            grant
+                                .remaining_ms
+                                .map(|ms| format!("  input={}s", ms.div_ceil(1000)))
+                                .unwrap_or_default()
                         );
                     }
                 }
@@ -143,30 +151,63 @@ pub(super) async fn execute(command: Command) -> Result<()> {
             if screen {
                 eprintln!("--screen also exposes the current screen, including older text.");
             }
-            client
-                .call::<()>(Owner::Share {
+            let status = client
+                .call::<InputStatus>(Owner::Share {
                     session_id: session,
                     bridge_id: bridge,
                     history,
                     screen,
                 })
                 .await?;
+            warn_status(&status);
         }
         Command::Revoke { session, bridge } => {
-            Client::connect()
+            let status = Client::connect()
                 .await?
-                .call::<()>(Owner::Revoke {
+                .call::<InputStatus>(Owner::Revoke {
                     session_id: session,
                     bridge_id: bridge,
                 })
                 .await?;
+            eprintln!("Access revoked. Check for partially typed input.");
+            warn_status(&status);
         }
-        Command::Give { .. } => bail!("agent input is not implemented in the M4 preview"),
+        Command::Give {
+            session,
+            bridge,
+            seconds,
+            allow_detached,
+        } => {
+            let mut client = Client::connect().await?;
+            eprintln!("Grant input only at a clean prompt. The bridge can execute commands.");
+            if allow_detached {
+                eprintln!("Input will remain enabled without an attached controller.");
+            }
+            client
+                .call::<()>(Owner::Give {
+                    session_id: session,
+                    bridge_id: bridge,
+                    ttl_ms: u64::from(seconds) * 1000,
+                    allow_detached,
+                })
+                .await?;
+            eprintln!("Input granted for {seconds}s. Use 'take' to reclaim it.");
+        }
     }
     Ok(())
 }
 
+fn warn_status(status: &InputStatus) {
+    if status.in_flight {
+        eprintln!("An already dispatched PTY write may still finish.");
+    }
+    if status.uncertain {
+        eprintln!("Input delivery was uncertain. Inspect the device before continuing.");
+    }
+}
+
 fn show(info: &Info) {
+    warn_status(&info.input);
     println!(
         "{}  {}  {}  pid={}  {}x{}  viewers={}  shared={}  writer={}{}{}{}",
         info.session_id,
@@ -177,7 +218,15 @@ fn show(info: &Info) {
         info.rows,
         info.viewers,
         info.shared,
-        info.writer.as_deref().unwrap_or("-"),
+        if info.input.holder.is_some() {
+            format!(
+                "{} ({}s)",
+                info.writer.as_deref().unwrap_or("-"),
+                info.input.remaining_secs
+            )
+        } else {
+            info.writer.clone().unwrap_or_else(|| "-".into())
+        },
         if info.serial { "  serial" } else { "" },
         info.exit_code
             .map(|code| format!("  exit={code}"))

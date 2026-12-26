@@ -1,2 +1,3 @@
 .vscode/
 /target/
+/hardware/rp2040-zero/target/

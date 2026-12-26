@@ -57,6 +57,7 @@ impl Client {
             return unavailable();
         };
         let (reply, result) = oneshot::channel();
+        let writing = operation.is_write();
         let cancel = CancellationToken::new();
         // Also fires when the SDK drops a cancelled request future.
         let _guard = cancel.clone().drop_guard();
@@ -71,6 +72,7 @@ impl Client {
         }
         match timeout(Duration::from_secs(40), result).await {
             Ok(Ok(reply)) => reply,
+            _ if writing => termshare_core::Error::OutcomeUnknown.into(),
             _ => unavailable(),
         }
     }
@@ -165,10 +167,16 @@ async fn disconnect_fails_inflight_calls_without_replaying() {
     let task = tokio::spawn(run(connect(stream), rx));
     let mut io = connect(server);
     let calls = async {
-        let (a, b) = tokio::join!(client.call(Agent::Ping {}), client.call(Agent::Ping {}));
-        for result in [a, b] {
-            assert!(matches!(result, Outcome::Error {code, ..} if code == "daemon_unavailable"));
-        }
+        use crate::mcp::types::{KeyArgs, NamedKey};
+        let write = Agent::SendKey(KeyArgs {
+            session_id: uuid::Uuid::new_v4().to_string(),
+            lease_id: uuid::Uuid::new_v4().to_string(),
+            seq: 1,
+            key: NamedKey::Space,
+        });
+        let (a, b) = tokio::join!(client.call(Agent::Ping {}), client.call(write));
+        assert!(matches!(a, Outcome::Error {code, ..} if code == "daemon_unavailable"));
+        assert!(matches!(b, Outcome::Error {code, ..} if code == "outcome_unknown"));
     };
     let daemon = async move {
         let a: Request<Agent> = receive(&mut io).await.unwrap();

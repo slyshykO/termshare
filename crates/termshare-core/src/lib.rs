@@ -93,4 +93,22 @@ pub enum Error {
     Busy,
     #[error("input lease must last 1 to 300 seconds")]
     InvalidLeaseDuration,
+    #[error("the input lease has ended or changed")]
+    LeaseExpired,
+    #[error("the session is no longer running")]
+    SessionExited,
+    #[error("the sequence or payload conflicts with the current lease")]
+    SequenceConflict,
+    #[error("this action is still being written")]
+    InProgress,
+    #[error(
+        "text must be nonempty and contain no control characters, with at most 4096 UTF-8 bytes including the ending"
+    )]
+    InvalidInput,
+    #[error(
+        "input delivery is uncertain. Do not retry. Ask the owner to inspect the device and take input"
+    )]
+    OutcomeUnknown,
+    #[error("the PTY writer is busy")]
+    WriterBusy,
 }

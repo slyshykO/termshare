@@ -7,12 +7,76 @@ use termshare_core::{
     ids::{BridgeId, Offset},
     lifecycle::State,
     matcher::{DEFAULT_TIMEOUT, WaitPoll},
-    policy::ShareOptions,
+    policy::{Payload, ShareOptions},
 };
 
 use common::running;
 
 const TTL: Duration = Duration::from_secs(60);
+
+#[test]
+fn receipts_are_authorized_and_reserved_once_at_the_dispatch_cursor() {
+    let (mut session, grant) = running(64);
+    let id = session.give_input(grant, TTL, true).unwrap().id;
+    let payload = Payload::Text(b"hello".to_vec());
+    session.append("prompt>").unwrap();
+    assert_eq!(
+        session.check_write(grant, id, 0, &payload),
+        Err(Error::SequenceConflict)
+    );
+    let receipt = session
+        .reserve_write(grant, id, 1, payload.clone(), 5)
+        .unwrap();
+    assert_eq!(receipt.before, Offset(7));
+    session.append("echo").unwrap();
+    assert_eq!(
+        session.check_write(grant, id, 1, &payload),
+        Err(Error::InProgress)
+    );
+    assert_eq!(
+        session.check_write(grant, id, 1, &Payload::Key(1)),
+        Err(Error::SequenceConflict)
+    );
+    assert_eq!(
+        session.check_write(grant, id, 2, &payload),
+        Err(Error::WriterBusy)
+    );
+    session.finish_write(id, 1, true);
+    assert_eq!(
+        session.check_write(grant, id, 1, &payload),
+        Ok(Some(receipt))
+    );
+    assert_eq!(
+        session.check_write(grant, id, 3, &payload),
+        Err(Error::SequenceConflict)
+    );
+    session
+        .reserve_write(grant, id, 2, payload.clone(), 5)
+        .unwrap();
+    session.finish_write(id, 2, true);
+    assert_eq!(
+        session.check_write(grant, id, 1, &payload),
+        Err(Error::SequenceConflict)
+    );
+    session.advance_to(TTL).unwrap();
+    assert_eq!(
+        session.check_write(grant, id, 2, &payload),
+        Err(Error::LeaseExpired)
+    );
+    let next = session.give_input(grant, TTL, true).unwrap();
+    assert_ne!(next.id, id);
+    assert_eq!(
+        session.check_write(grant, id, 2, &payload),
+        Err(Error::LeaseExpired)
+    );
+    session
+        .share(grant.bridge(), ShareOptions::default())
+        .unwrap();
+    assert_eq!(
+        session.check_write(grant, next.id, 1, &payload),
+        Err(Error::NotFound)
+    );
+}
 
 #[test]
 fn access_belongs_to_a_session_and_connection_and_history_is_opt_in() {

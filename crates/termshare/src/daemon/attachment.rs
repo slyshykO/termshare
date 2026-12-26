@@ -49,6 +49,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?;
 
+    let mut last_input = None;
     let mut previous = None;
     let mut next = Instant::now();
     let mut dirty = true;
@@ -59,6 +60,11 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 request.validate()?;
                 ensure!(request.operation.attachment_id() == attachment_id, "wrong attachment");
                 let result = match request.operation {
+                    Action::Take {..} => {
+                        let result = attachment.take().map(|status| json!(status));
+                        respond(&mut io, request.id, result).await?;
+                        continue;
+                    }
                     Action::Detach {..} => {
                         drop(attachment);
                         return respond(&mut io,request.id,Ok(Value::Null)).await;
@@ -86,7 +92,14 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 dirty = true;
             }
             _ = sleep_until(next), if dirty => {
+                // Mark the current revision seen before sampling the status.
+                // A concurrent handoff must wake this viewer again.
                 let mut snapshot = attachment.snapshot();
+                let status = attachment.input_status();
+                if last_input.as_ref() != Some(&status) {
+                    timeout(CALL_TIMEOUT,send(&mut io,&DisplayEvent{v:VERSION,attachment_id:attachment_id.clone(),change:Change::Input(status.clone())})).await??;
+                    last_input = Some(status);
+                }
                 snapshot.crop(cols,rows);
                 let (base, data) = snapshot.render(previous.as_ref());
                 timeout(CALL_TIMEOUT, display(&mut io,&attachment_id,&snapshot,base,&data)).await??;

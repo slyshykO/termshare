@@ -2,7 +2,7 @@
 use super::Handle;
 use crate::{
     ipc::wire::GrantInfo,
-    mcp::types::{Page, ReadArgs, Screen, Session, Wait, WaitArgs},
+    mcp::types::{Lease, Page, ReadArgs, Screen, Session, Wait, WaitArgs},
 };
 use std::time::Duration;
 use termshare_core::{
@@ -32,17 +32,23 @@ impl Handle {
     }
 
     pub fn grant_info(&self, bridge: BridgeId) -> Option<GrantInfo> {
-        let grant = self.grant(bridge).ok()?;
+        let data = self.current();
+        let grant = data.core.grant(bridge).ok()?;
         Some(GrantInfo {
             session_id: self.id.clone(),
             name: self.name.clone(),
             history: grant.history_allowed(),
+            remaining_ms: data
+                .core
+                .lease_for(grant)
+                .ok()?
+                .map(|lease| data.core.remaining(lease).as_millis() as u64),
             screen: grant.screen_allowed(),
         })
     }
 
     pub fn visible(&self, bridge: BridgeId) -> Option<Session> {
-        let data = self.state.lock().unwrap();
+        let data = self.current();
         let grant = data.core.grant(bridge).ok()?;
         let range = data.core.visible_range(grant).ok()?;
         let info = self.describe(&data);
@@ -55,6 +61,11 @@ impl Handle {
             screen_allowed: grant.screen_allowed(),
             incomplete: info.incomplete,
             exit_code: info.exit_code,
+            lease: data.core.lease_for(grant).ok()?.map(|lease| Lease {
+                lease_id: lease.id.0.to_string(),
+                next_seq: lease.next_seq,
+                remaining_ms: data.core.remaining(lease).as_millis() as u64,
+            }),
         })
     }
 
@@ -108,8 +119,7 @@ impl Handle {
         let mut changes = self.revision.subscribe();
         let cursor = args.cursor.parse()?;
         let mut search = {
-            let mut data = self.state.lock().unwrap();
-            data.core.advance_to(self.start.elapsed())?;
+            let data = self.current();
             data.core.wait_for(
                 grant,
                 cursor,
@@ -121,8 +131,7 @@ impl Handle {
         loop {
             changes.borrow_and_update();
             let poll = {
-                let mut data = self.state.lock().unwrap();
-                data.core.advance_to(self.start.elapsed())?;
+                let data = self.current();
                 search.poll(&data.core)?
             };
             match poll {

@@ -1,0 +1,29 @@
+[package]
+name = "termshare-rp2040-zero"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the embedded target and its release profile separate from the host CLI.
+[workspace]
+
+[dependencies]
+heapless = "0.9"
+
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m-rt = "0.7"
+panic-halt = "1"
+rp2040-boot2 = "0.3"
+rp2040-hal = { version = "0.11", features = ["rt", "critical-section-impl"] }
+usb-device = "0.3"
+usbd-serial = "0.2"
+
+[[bin]]
+name = "termshare-rp2040-zero"
+test = false
+bench = false
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
