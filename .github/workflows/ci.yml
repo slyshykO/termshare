@@ -23,3 +23,4 @@ jobs:
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --locked -p termshare --example fixture
       - run: cargo +stable test --workspace --locked
+      - run: dotnet fsi --exec build/Versioning.Tests.fsx

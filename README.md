@@ -41,6 +41,42 @@ The fixture launches a copy of itself in a native PTY. It waits for a prompt wit
 
 To interact with the child directly, append `-- --child` to the fixture command. Each byte prints in hex. Press `q` to emit the final burst and quit.
 
+## Make scripts
+
+The optional F# driver requires the .NET SDK, Git and Rust. Use `make.bat` on Windows,
+`bash ./make.sh` on Linux or macOS, or `dotnet fsi --exec make.fsx --` on any platform.
+The launchers resolve the project directory from their own path.
+
+```powershell
+.\make.bat --help
+.\make.bat tools
+.\make.bat build --release
+.\make.bat run -- --version
+.\make.bat test
+.\make.bat version
+```
+
+`build`, `run` and `test` default to debug mode and accept `--release`. For `run`,
+put application arguments after `--`. The test command runs the Cargo suite and tests
+the release workflow using a temporary local Git remote. Use `clean` to remove Cargo outputs.
+
+### Release a version
+
+**`set-version X.Y.Z` commits, tags and pushes.** Run it on a clean `main` branch with
+its upstream configured. Fetch the latest tags and run tests first. The version must
+be three decimal numbers without leading zeros, greater than every local release tag.
+Both `0.1.0` and `v0.1.0` count. Pass the new version without the `v` prefix.
+
+```powershell
+.\make.bat set-version 0.2.0
+```
+
+This example updates the shared version in `Cargo.toml` and the workspace entries in
+`Cargo.lock`, commits `Release v0.2.0`, and tags that commit `v0.2.0`. It runs
+`git push` followed by `git push --tags`, which publishes **all local tags**.
+If a push fails, the release commit and tag stay local. Resolve the Git error and
+retry the two push commands without running `set-version` again.
+
 ## Workspace
 
 - [termshare-core](crates/termshare-core/src/lib.rs) holds platform-independent state. Its [tests](crates/termshare-core/tests) cover concurrent reads, Unicode paging, incremental matching, grants and lifecycle deadlines.
