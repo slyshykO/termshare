@@ -4,11 +4,11 @@
 use std::{
     env,
     ffi::{OsString, c_void},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt},
+        fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -24,11 +24,14 @@ use tokio::net::windows::named_pipe::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_PIPE_BUSY, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
+        ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+        LocalFree, SetHandleInformation,
     },
     Security::{Authorization::*, *},
     Storage::FileSystem::{
-        CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_ALWAYS,
     },
     System::{Pipes::GetNamedPipeServerProcessId, Threading::*},
 };
@@ -196,15 +199,46 @@ pub fn verify(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
+// An elevated process may default to the Administrators group as file
+// owner. Specify the user at creation time, even under a private parent.
+fn file_acl() -> Result<String> {
+    let user = identity(false)?;
+    Ok(format!("O:{user}D:P(A;;FA;;;{user})"))
+}
+
+fn open_file(path: &Path, attrs: *mut SECURITY_ATTRIBUTES, new_record: bool) -> io::Result<File> {
+    let path = wide(path);
+    let mut share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    if new_record {
+        share |= FILE_SHARE_DELETE; // permit atomic rename of the open file
+    }
+    // SAFETY: restricted supplies a live descriptor for this synchronous
+    // call. Transfer the resulting owned handle to File exactly once.
+    unsafe {
+        let handle = CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            share,
+            attrs,
+            if new_record { CREATE_NEW } else { OPEN_ALWAYS },
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(File::from_raw_handle(handle))
+    }
+}
+
+pub fn record_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
+    restricted(&file_acl()?, |attrs| {
+        tempfile::Builder::new().make_in(dir, |path| open_file(path, attrs, true))
+    })
+}
+
 pub fn lock_file(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .create(true)
-        .share_mode(3)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    let file = restricted(&file_acl()?, |attrs| open_file(path, attrs, false))?;
     verify(path, false)?;
     Ok(file)
 }

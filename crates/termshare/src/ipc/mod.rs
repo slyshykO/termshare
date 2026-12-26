@@ -80,8 +80,9 @@ pub struct Runtime {
 impl Runtime {
     pub fn acquire() -> Result<Self> {
         let dir = runtime_dir()?;
-        platform::prepare(&dir)?;
-        let lock = platform::lock_file(&dir.join("daemon.lock"))?;
+        platform::prepare(&dir).context("cannot prepare private runtime directory")?;
+        let lock =
+            platform::lock_file(&dir.join("daemon.lock")).context("cannot open daemon lock")?;
         lock.try_lock()
             .context("a daemon already holds the runtime lock")?;
         Ok(Self {
@@ -101,8 +102,11 @@ impl Runtime {
         getrandom::fill(&mut secret)
             .map_err(|_| anyhow::anyhow!("could not generate IPC credential"))?;
         let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        #[cfg(unix)]
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-        platform::verify(file.path(), false)?;
+        #[cfg(windows)]
+        let mut file = platform::record_file(&self.dir)?;
+        platform::verify(file.path(), false).context("unsafe daemon credential file")?;
         let record = Record {
             pid: std::process::id(),
             instance: self.instance.clone(),
