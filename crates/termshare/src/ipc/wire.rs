@@ -113,6 +113,15 @@ pub enum Agent {
 pub enum Owner {
     Ping {},
     Create(Launch),
+    Attach {
+        session_id: String,
+        view: bool,
+        cols: u16,
+        rows: u16,
+    },
+    Take {
+        session_id: String,
+    },
     List {},
     Info {
         session_id: String,
@@ -174,6 +183,97 @@ pub struct LogPage {
     pub has_more: bool,
     pub eof: bool,
     pub incomplete: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Attached {
+    pub session_id: String,
+    pub attachment_id: String,
+}
+
+/// After attach the connection accepts only this attachment's requests.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "op",
+    content = "args",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Action {
+    Key {
+        attachment_id: String,
+        key: crate::terminal::keys::Key,
+    },
+    Paste {
+        attachment_id: String,
+        text: String,
+    },
+    Resize {
+        attachment_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    Take {
+        attachment_id: String,
+    },
+    Resync {
+        attachment_id: String,
+    },
+    Detach {
+        attachment_id: String,
+    },
+}
+
+impl Action {
+    pub fn attachment_id(&self) -> &str {
+        match self {
+            Self::Key { attachment_id, .. }
+            | Self::Paste { attachment_id, .. }
+            | Self::Resize { attachment_id, .. }
+            | Self::Take { attachment_id }
+            | Self::Resync { attachment_id }
+            | Self::Detach { attachment_id } => attachment_id,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DisplayEvent {
+    pub v: u8,
+    pub attachment_id: String,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Change {
+    Snapshot(Part),
+    Diff(Part),
+    Exit {
+        exit_code: Option<i32>,
+        incomplete: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Part {
+    pub revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    pub end: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub part: usize,
+    pub parts: usize,
+    pub data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Incoming {
+    Display(DisplayEvent),
+    Response(Reply),
 }
 
 #[cfg(test)]

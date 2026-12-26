@@ -12,24 +12,37 @@ use termshare_core::{
     lifecycle::{ChildExit, DRAIN_GRACE, Event, STOP_GRACE, State},
     transcript::{Capture, DEFAULT_CAPACITY, MAX_LIMIT},
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
+use uuid::Uuid;
 
-use super::supervisor::{self, Output};
+use super::supervisor::{self, Control, Output, Resize, WriteAction};
 use crate::{
+    ipc::wire::Action,
     ipc::wire::{Info, Launch, LogPage},
-    terminal::projection::Projection,
+    terminal::{
+        display::{Grid, Snapshot},
+        keys,
+        projection::Projection,
+    },
 };
+
+struct Data {
+    core: Session,
+    grid: Grid,
+    controller: Option<Uuid>,
+    viewers: usize,
+}
 
 pub struct Handle {
     pub id: String,
     pub name: String,
     pid: u32,
-    cols: u16,
-    rows: u16,
     serial: bool,
-    state: Mutex<Session>,
-    stop: SyncSender<()>,
+    state: Mutex<Data>,
+    control: SyncSender<Control>,
+    input: mpsc::WeakSender<WriteAction>,
+    revision: watch::Sender<u64>,
     done: watch::Receiver<Option<Instant>>,
 }
 
@@ -45,11 +58,16 @@ impl Handle {
             id: core.id().0.to_string(),
             name,
             pid: workers.pid,
-            cols,
-            rows,
             serial,
-            state: Mutex::new(core),
-            stop: workers.stop,
+            state: Mutex::new(Data {
+                core,
+                grid: Grid::new(cols, rows, serial),
+                controller: None,
+                viewers: 0,
+            }),
+            control: workers.control,
+            input: workers.input,
+            revision: watch::Sender::new(0),
             done,
         });
         let actor = handle.clone();
@@ -69,11 +87,9 @@ impl Handle {
                 Some(at) => match tokio::time::timeout_at(at, events.recv()).await {
                     Ok(event) => event,
                     Err(_) => {
-                        self.state
-                            .lock()
-                            .unwrap()
-                            .advance_to(start.elapsed())
-                            .unwrap();
+                        let mut data = self.state.lock().unwrap();
+                        data.core.advance_to(start.elapsed()).unwrap();
+                        self.publish();
                         deadline = None;
                         continue;
                     }
@@ -88,26 +104,40 @@ impl Handle {
                 Output::Eof => projection.finish(),
                 _ => "",
             };
-            let mut core = self.state.lock().unwrap();
+            let mut data = self.state.lock().unwrap();
+            let Data { core, grid, .. } = &mut *data;
             core.advance_to(start.elapsed()).unwrap();
             if matches!(
                 core.state(),
                 State::Failed(_) | State::Exited | State::Removed
             ) {
+                self.publish();
                 continue;
             }
             if !text.is_empty() {
                 core.append(text).unwrap();
             }
             match event {
-                Output::Bytes(_) => {}
+                Output::Bytes(bytes) => {
+                    let bytes = grid.feed(&bytes);
+                    if !bytes.is_empty()
+                        && core.state() == State::Running
+                        && let Some(input) = self.input.upgrade()
+                    {
+                        let _ = input.try_send(WriteAction { bytes, done: None });
+                    }
+                }
+                Output::Resized(resize) => {
+                    grid.resize(resize.cols, resize.rows);
+                    let _ = resize.done.send(true);
+                }
                 Output::Eof => {
                     core.transition(Event::OutputEof).unwrap();
                     deadline = None;
                 }
                 Output::Failed => {
                     core.transition(Event::CleanupFailed).unwrap();
-                    let _ = self.stop.try_send(());
+                    let _ = self.control.try_send(Control::Stop);
                 }
                 Output::Exited(code) => {
                     core.transition(Event::ChildExited(ChildExit { code: Some(code) }))
@@ -117,7 +147,12 @@ impl Handle {
                     }
                 }
             }
+            self.publish();
         }
+    }
+
+    fn publish(&self) {
+        self.revision.send_modify(|rev| *rev += 1);
     }
 
     pub fn finished(&self) -> Option<Instant> {
@@ -125,10 +160,10 @@ impl Handle {
     }
 
     pub fn request_stop(&self) {
-        let mut core = self.state.lock().unwrap();
+        let core = &mut self.state.lock().unwrap().core;
         if core.child_exit().is_none() && matches!(core.state(), State::Running | State::Draining) {
             core.transition(Event::Stop).unwrap();
-            let _ = self.stop.try_send(());
+            let _ = self.control.try_send(Control::Stop);
         }
     }
 
@@ -145,7 +180,9 @@ impl Handle {
     }
 
     pub fn info(&self) -> Info {
-        let core = self.state.lock().unwrap();
+        let data = self.state.lock().unwrap();
+        let core = &data.core;
+        let (cols, rows) = data.grid.size();
         let transcript = core.transcript();
         let state = match core.state() {
             State::Starting => "starting",
@@ -161,16 +198,16 @@ impl Handle {
             name: self.name.clone(),
             pid: self.pid,
             state: state.into(),
-            cols: self.cols,
-            rows: self.rows,
+            cols,
+            rows,
             serial: self.serial,
             oldest: transcript.base().to_string(),
             end: transcript.end().to_string(),
             exit_code: core.child_exit().and_then(|exit| exit.code),
             incomplete: transcript.capture() == Capture::Incomplete,
-            viewers: 0,
+            viewers: data.viewers,
             shared: false,
-            writer: None,
+            writer: data.controller.map(|_| "human".into()),
         }
     }
 
@@ -179,8 +216,8 @@ impl Handle {
             tail.is_none() || cursor.is_none(),
             "choose either tail or cursor"
         );
-        let core = self.state.lock().unwrap();
-        let transcript = core.transcript();
+        let data = self.state.lock().unwrap();
+        let transcript = data.core.transcript();
         let start = match cursor {
             Some(cursor) => cursor.parse()?,
             None => transcript.tail_start(tail.unwrap_or(100)),
@@ -197,5 +234,129 @@ impl Handle {
             eof: page.eof,
             incomplete: page.incomplete,
         })
+    }
+    pub fn attach(self: &Arc<Self>, view: bool) -> Result<Attachment> {
+        let id = Uuid::new_v4();
+        let mut data = self.state.lock().unwrap();
+        if !view {
+            ensure!(
+                data.controller.is_none(),
+                "busy: a controller is attached, use --view"
+            );
+            data.controller = Some(id);
+            data.core.set_controller_attached(true);
+        }
+        data.viewers += 1;
+        Ok(Attachment {
+            session: self.clone(),
+            id,
+            view,
+            changes: self.revision.subscribe(),
+        })
+    }
+
+    pub fn take(&self) {
+        self.state.lock().unwrap().core.take_input();
+    }
+}
+
+/// Dropping the connection (including on errors) releases only its own rights.
+pub struct Attachment {
+    session: Arc<Handle>,
+    pub id: Uuid,
+    view: bool,
+    pub changes: watch::Receiver<u64>,
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        let mut data = self.session.state.lock().unwrap();
+        data.viewers -= 1;
+        if data.controller == Some(self.id) {
+            data.controller = None;
+            data.core.set_controller_attached(false);
+        }
+    }
+}
+
+impl Attachment {
+    pub fn snapshot(&mut self) -> Snapshot {
+        let data = self.session.state.lock().unwrap();
+        let revision = *self.changes.borrow_and_update();
+        let exit = matches!(data.core.state(), State::Exited | State::Failed(_)).then(|| {
+            (
+                data.core.child_exit().and_then(|e| e.code),
+                data.core.transcript().capture() == Capture::Incomplete,
+            )
+        });
+        Snapshot {
+            screen: data.grid.screen().clone(),
+            revision,
+            end: data.core.transcript().end().to_string(),
+            exit,
+        }
+    }
+
+    pub async fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        ensure!(
+            (2..=300).contains(&cols) && (2..=120).contains(&rows),
+            "invalid viewport"
+        );
+        let (done, reply) = oneshot::channel();
+        {
+            let data = self.session.state.lock().unwrap();
+            if self.view || data.grid.size() == (cols, rows) || data.core.state() != State::Running
+            {
+                return Ok(());
+            }
+            ensure!(data.controller == Some(self.id), "controller required");
+            self.session
+                .control
+                .try_send(Control::Resize(Resize { cols, rows, done }))
+                .map_err(|_| anyhow::anyhow!("resize unavailable"))?;
+        }
+        ensure!(
+            timeout(Duration::from_secs(2), reply).await??,
+            "PTY resize failed"
+        );
+        Ok(())
+    }
+
+    pub async fn input(&self, action: Action) -> Result<()> {
+        let (done, reply) = oneshot::channel();
+        {
+            let mut data = self.session.state.lock().unwrap();
+            ensure!(data.controller == Some(self.id), "read-only viewer");
+            if matches!(action, Action::Take { .. }) {
+                data.core.take_input();
+                return Ok(());
+            }
+            ensure!(
+                data.core.state() == State::Running,
+                "session no longer running"
+            );
+            ensure!(
+                data.core.input_lease().is_none(),
+                "take input before typing"
+            );
+            let screen = data.grid.screen();
+            let bytes = match action {
+                Action::Key { key, .. } => key.encode(screen.application_cursor())?,
+                Action::Paste { text, .. } => keys::paste(text, screen.bracketed_paste())?,
+                _ => anyhow::bail!("invalid input event"),
+            };
+            let input = self.session.input.upgrade().context("writer stopped")?;
+            input
+                .try_send(WriteAction {
+                    bytes,
+                    done: Some(done),
+                })
+                .map_err(|_| anyhow::anyhow!("writer busy"))?;
+        }
+        timeout(Duration::from_secs(2), reply)
+            .await
+            .context("write outcome unknown")?
+            .context("writer stopped")??;
+        Ok(())
     }
 }

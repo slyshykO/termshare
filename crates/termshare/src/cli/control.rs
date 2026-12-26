@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::{Instant, sleep};
 
-use super::{Command, Daemon};
+use super::{Command, Daemon, attach, console};
 use crate::{
     daemon,
     ipc::{
@@ -38,20 +38,40 @@ pub(super) async fn execute(command: Command) -> Result<()> {
             cwd,
             argv,
             detached,
+            prefix,
             serial,
             ssh_auth_sock,
         } => {
-            ensure!(
-                detached,
-                "interactive attach is pending, use 'run --detached'"
-            );
-            let launch = Launch::capture(name, cwd, argv, serial, ssh_auth_sock)?;
+            let mut launch = Launch::capture(name, cwd, argv, serial, ssh_auth_sock)?;
+            if !detached && let Ok(size) = console::size() {
+                (launch.cols, launch.rows) = size;
+            }
             #[derive(Deserialize)]
             struct Created {
                 session_id: String,
             }
-            let created: Created = Client::connect().await?.call(Owner::Create(launch)).await?;
+            let mut client = Client::connect().await?;
+            let created: Created = client.call(Owner::Create(launch)).await?;
             println!("{}", created.session_id);
+            if !detached {
+                attach::run(client, created.session_id, false, prefix).await?;
+            }
+        }
+        Command::Attach {
+            session,
+            view,
+            prefix,
+        } => {
+            attach::run(Client::connect().await?, session, view, prefix).await?;
+        }
+        Command::Take { session } => {
+            Client::connect()
+                .await?
+                .call::<()>(Owner::Take {
+                    session_id: session,
+                })
+                .await?;
+            eprintln!("Input reclaimed. Check for partially typed input.");
         }
         Command::List { json } => {
             let sessions: Vec<Info> = Client::connect().await?.call(Owner::List {}).await?;
@@ -89,7 +109,7 @@ pub(super) async fn execute(command: Command) -> Result<()> {
                 })
                 .await?
         }
-        _ => bail!("this command is not implemented in the M2 preview"),
+        _ => bail!("this command is not implemented in the M3 preview"),
     }
     Ok(())
 }

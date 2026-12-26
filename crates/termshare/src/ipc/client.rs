@@ -1,4 +1,4 @@
-//! Sequential requests on one authenticated owner connection.
+//! Owner RPCs and the handoff to an interactive connection.
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,6 +15,10 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn into_stream(self) -> Connection<platform::Client> {
+        self.io
+    }
+
     pub async fn connect() -> Result<Self> {
         timeout(HELLO_TIMEOUT, async {
             let dir = runtime_dir()?;

@@ -2,11 +2,36 @@
 
 Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
-**Current status (M2)** — Detached sessions and local daemon control work. Interactive attachment, keyboard input, sharing and MCP are pending. The CLI requires `run --detached` so it cannot accidentally launch a program when an interactive session was expected.
+**Current status (M3)** — Start an interactive or detached session, reconnect to its live screen, or watch from a second terminal. The daemon owns the program across client disconnects. MCP and agent sharing are pending.
+
+## Attach and detach
+
+After building, put `target/debug` on your PATH or use the full path to the binary. Start the daemon and a shell. On Windows replace `sh` with `cmd.exe`.
+
+```sh
+termshare daemon start
+termshare run --name demo -- sh
+```
+
+The first line before the interactive screen contains the session UUID. Press **Ctrl+]**, release it, then press **d**. The primary terminal returns and the shell stays alive. To reconnect, run `termshare attach demo`. If initial attachment fails, use the printed UUID to reconnect without launching another program.
+
+One controller sets the PTY size and sends keys. A second controller gets `busy`. Use `termshare attach demo --view` to watch from another terminal. A smaller viewer sees a cropped grid. The last row shows local controls and stays out of the transcript.
+
+| After Ctrl+] | Local action |
+|---|---|
+| `d` | Detach without sending bytes or EOF |
+| `?` | Show help |
+| Escape | Cancel the pending prefix |
+| Ctrl+] again | Send one literal Ctrl+] |
+| `t` | Reclaim input, equivalent to `termshare take demo`. This leaves the current human controller attached. |
+
+Use `--prefix a` on `run` or `attach` to choose Ctrl+A for that client. Ctrl+C normally goes to the child. Enter sends CR. Paste events use the application's bracketed-paste mode and are limited to 64 KiB including delimiters. Some terminals deliver pasted text as individual keystrokes.
+
+The client restores the primary screen, cursor, paste setting and input flags on exit or disconnect. If an uncatchable kill leaves a Unix terminal in raw mode, type `stty sane` followed by Ctrl+J, then run `reset`. On Windows open a fresh terminal tab and reattach. A lost display client does not require restarting the daemon.
 
 ## Try a detached session
 
-After building, put `target/debug` on your PATH or use the full path to the binary. This example starts a shell that will wait for input. On Windows replace `sh` with `cmd.exe`.
+Use a different alias if `demo` is still running. Detached sessions start at 100×30. An attached controller uses the available space up to 300×120, reserving a row for status. The PTY keeps its last size on detach.
 
 ```sh
 termshare daemon start
@@ -27,10 +52,10 @@ termshare daemon stop
 ```
 
 - `daemon serve` runs in the foreground. Normal shutdown refuses live sessions. `daemon stop --force` stops them first. Termshare waits for its direct children and PTY workers. Descendants that detach can outlive their parent. A daemon crash loses in-memory sessions and logs.
-- `run` prints a UUID. Use that ID, an unambiguous prefix of at least eight hex digits or the alias. Sessions start private at 100×30. A reused alias replaces its finished session. Up to eight live sessions and eight finished sessions are retained, the latter for up to ten minutes.
+- `run` prints a UUID. Use that ID, an unambiguous prefix of at least eight hex digits or the alias. Sessions start private. A reused alias replaces its finished session. Up to eight live sessions and eight finished sessions are retained, the latter for up to ten minutes.
 - `log` prints the last 100 lines by default, bounded by the 4 MiB transcript. `--tail 0 --follow` starts with future output. Follow resumes at each returned byte offset and reports gaps and incomplete capture on stderr. Redraws can repeat text. Treat child output as untrusted.
 - The caller resolves the executable and `--cwd`. Pass UTF-8 arguments after `--` and explicitly select a shell for shell syntax. Windows launches `.exe` files. The [environment allowlist](crates/termshare/src/pty/mod.rs) includes PATH, home, locale, system and temporary directories. TERM is `xterm-256color`. Add `--ssh-auth-sock` to forward SSH_AUTH_SOCK.
-- `--serial` marks a session as a serial client. M2 sends no application input in either mode. On Windows it answers only a leading ConPTY startup cursor query. Stopping a serial client does not stop the attached board.
+- Use `--serial` for external serial clients. It suppresses automatic cursor replies except the initial Windows ConPTY handshake. For ordinary shells the daemon answers up to eight position requests per second. Stopping a serial client does not stop the attached board.
 
 ## Core model
 
@@ -38,7 +63,7 @@ Each `Session` owns one UTF-8 transcript. Readers supply absolute byte offsets a
 
 The caller supplies monotonic elapsed time through `Session::advance_to`. Tests advance directly to lease, wait, drain and retention deadlines. A wait checks one page per poll. Poll again on `More`, wait for a change or deadline on `Pending`, and use the returned offset on `Ready`. Revalidate the grant before sending a response.
 
-The [streaming parser](crates/termshare/src/terminal/projection.rs) feeds projected text to the core. It strips terminal escape sequences and preserves tabs, carriage returns and newlines.
+The [streaming parser](crates/termshare/src/terminal/projection.rs) feeds projected text to the core. It strips terminal escape sequences and preserves tabs, carriage returns and newlines. A separate [virtual screen](crates/termshare/src/terminal/display.rs) processes the same output while detached. Each viewer receives a snapshot followed by coalesced screen changes. Use `log --follow` to see transient lines.
 
 ## Build and check
 
@@ -60,6 +85,8 @@ reachable. Changes to tracked files add a trailing `+`. Builds without Git or a
 checkout use the Cargo package version.
 
 The [detached integration test](crates/termshare/tests/detached.rs) uses a private temporary runtime. It recovers from a killed daemon, rejects the wrong endpoint token, kills a real log follower, checks the child's PID and counter, drains final output and verifies that the fixture releases a file lock on shutdown.
+
+The [interactive test](crates/termshare/tests/interactive.rs) drives the real client through a second native PTY. It exercises read-only viewing, exclusive control, keyboard input, resize, detach, client loss and reattachment.
 
 The test suite also includes the PTY fixture. Run it on its own with
 

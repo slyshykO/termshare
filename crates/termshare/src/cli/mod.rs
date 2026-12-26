@@ -14,13 +14,13 @@ use termshare_core::ids::is_valid_name;
 #[command(
     version = env!("GIT_VERSION"),
     about,
-    after_help = "M2 preview. Start a daemon, then use run --detached, list, info, log and stop. Interactive attachment and MCP are pending."
+    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then d to detach, or Ctrl+] then ? for help. MCP and agent sharing are pending."
 )]
 enum Command {
     /// Manage the per-user daemon.
     #[command(subcommand)]
     Daemon(Daemon),
-    /// Create a private session (currently requires --detached).
+    /// Create a private session and attach unless detached.
     Run {
         #[arg(long, value_parser = name)]
         name: String,
@@ -28,6 +28,9 @@ enum Command {
         cwd: Option<PathBuf>,
         #[arg(long)]
         detached: bool,
+        /// Local Ctrl+KEY prefix for detach and help.
+        #[arg(long, default_value = "]", value_parser = prefix_key)]
+        prefix: char,
         /// Use conservative settings for a serial client.
         #[arg(long)]
         serial: bool,
@@ -54,6 +57,9 @@ enum Command {
         session: String,
         #[arg(long)]
         view: bool,
+        /// Local Ctrl+KEY prefix for detach and help.
+        #[arg(long, default_value = "]", value_parser = prefix_key)]
+        prefix: char,
     },
     /// Read the plain transcript.
     Log {
@@ -113,6 +119,18 @@ enum Daemon {
         #[arg(long)]
         force: bool,
     },
+}
+
+fn prefix_key(value: &str) -> Result<char, &'static str> {
+    let c = value
+        .parse::<char>()
+        .map_err(|_| "expected a single control key")?
+        .to_ascii_uppercase();
+    if matches!(c, 'A'..='Z' | ']') && !matches!(c, 'I' | 'M' | 'J') {
+        Ok(c)
+    } else {
+        Err("expected ] or a letter other than I, J or M (Tab and Enter)")
+    }
 }
 
 fn name(value: &str) -> Result<String, &'static str> {

@@ -1,5 +1,6 @@
 //! Daemon-owned PTYs and live client connections.
 
+mod attachment;
 mod registry;
 mod session;
 mod supervisor;
@@ -130,6 +131,16 @@ impl Daemon {
                 Endpoint::Owner => {
                     let request: Request<Owner> = receive(&mut io).await?;
                     request.validate()?;
+                    if let Owner::Attach {
+                        session_id,
+                        view,
+                        cols,
+                        rows,
+                    } = request.operation
+                    {
+                        let session = self.registry.lock().await.lookup(&session_id);
+                        return attachment::serve(io, request.id, session, view, cols, rows).await;
+                    }
                     let shutdown = matches!(request.operation, Owner::Shutdown { .. });
                     let result = self.dispatch(request.operation).await;
                     let closing = shutdown && result.is_ok();
@@ -151,6 +162,11 @@ impl Daemon {
 
     async fn dispatch(&self, operation: Owner) -> Result<Value> {
         match operation {
+            Owner::Attach { .. } => unreachable!("attach takes ownership of the stream"),
+            Owner::Take { session_id } => {
+                self.registry.lock().await.lookup(&session_id)?.take();
+                Ok(Value::Null)
+            }
             Owner::Ping {} => Ok(
                 json!({"pid":process::id(), "sessions":self.registry.lock().await.sessions.len()}),
             ),
@@ -213,7 +229,12 @@ async fn respond<S: AsyncWrite + Unpin>(
     let result = match result {
         Ok(value) => Outcome::Ok(value),
         Err(error) => Outcome::Error {
-            code: "owner_error".into(),
+            code: if error.to_string().starts_with("busy:") {
+                "busy"
+            } else {
+                "owner_error"
+            }
+            .into(),
             message: error.to_string(),
         },
     };
