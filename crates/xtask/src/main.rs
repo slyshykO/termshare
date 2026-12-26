@@ -3,6 +3,8 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use std::{env, fs, path::Path, process::Command};
 
+mod package;
+
 #[derive(Parser)]
 #[command(name = "cargo xtask", about)]
 enum Task {
@@ -31,14 +33,6 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
         .with_context(|| format!("could not launch {program}"))?;
     ensure!(status.success(), "{program} {args:?} failed with {status}");
     Ok(())
-}
-
-fn package() -> Result<()> {
-    if cfg!(windows) {
-        run("py", &["-3", "build/package.py"])
-    } else {
-        run("python3", &["build/package.py"])
-    }
 }
 
 fn mcp(args: &[&str], wsl: bool) -> Result<()> {
@@ -106,9 +100,9 @@ fn main() -> Result<()> {
     let task = Task::parse();
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
     match task {
-        Task::Package => package(),
+        Task::Package => package::build(),
         Task::CheckRelease => {
-            package()?;
+            package::build()?;
             run("dotnet", &["fsi", "--exec", "build/CheckResources.fsx"])
         }
         Task::CheckWsl => mcp(&[], true),

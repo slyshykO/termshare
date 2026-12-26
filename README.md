@@ -148,7 +148,7 @@ Run `cargo xtask --help` for the available tasks. These use the locked workspace
 
 | Task | What it exercises |
 |---|---|
-| `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires Python 3 for the packaging script. |
+| `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires only the Rust toolchain. |
 | `cargo xtask check-release` | Packaging plus a resource and cleanup check with 24 real PTY children. Also requires the .NET SDK. |
 | `cargo xtask check-wsl` | From Windows, launch a Windows MCP bridge under WSL2 alongside a native bridge. |
 | `cargo xtask check-ssh` | Linux only. Use installed OpenSSH tools and disposable identities for an isolated stdio session. |
