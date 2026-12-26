@@ -1,0 +1,166 @@
+mod common;
+
+use std::time::Duration;
+
+use termshare_core::{
+    Error,
+    ids::{BridgeId, Offset},
+    lifecycle::State,
+    matcher::{DEFAULT_TIMEOUT, WaitPoll},
+    policy::ShareOptions,
+};
+
+use common::running;
+
+const TTL: Duration = Duration::from_secs(60);
+
+#[test]
+fn access_belongs_to_a_session_and_connection_and_history_is_opt_in() {
+    let (mut session, first) = running(8);
+    let second = BridgeId::random();
+    assert_eq!(session.grant(second), Err(Error::NotFound));
+    session.append("private").unwrap();
+    let observer = session.share(second, ShareOptions::default()).unwrap();
+    assert_eq!(
+        session.visible_range(observer).unwrap(),
+        Offset(7)..Offset(7)
+    );
+    assert_eq!(session.authorize_screen(observer), Err(Error::ScreenDenied));
+    assert_eq!(
+        session.read_for(observer, Offset(0), 8),
+        Err(Error::BeforeGrant)
+    );
+    assert_eq!(
+        session
+            .wait_for(observer, Offset(0), "private", DEFAULT_TIMEOUT)
+            .err(),
+        Some(Error::BeforeGrant)
+    );
+    session.append("hello").unwrap();
+    assert_eq!(
+        session.read_for(first, Offset(0), 8).unwrap().text,
+        "atehello"
+    );
+    assert_eq!(
+        session.read_for(observer, Offset(7), 8).unwrap().text,
+        "hello"
+    );
+    let screen = session
+        .share(
+            second,
+            ShareOptions {
+                history: true,
+                screen: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(session.authorize_screen(screen), Ok(()));
+    assert_eq!(
+        session.visible_range(screen).unwrap(),
+        Offset(4)..Offset(12)
+    );
+    assert_eq!(
+        session.read_for(screen, Offset(3), 4),
+        Err(Error::BeforeGrant)
+    );
+    session.append("more").unwrap();
+    assert_eq!(
+        session.visible_range(screen).unwrap(),
+        Offset(8)..Offset(16)
+    );
+    assert_eq!(session.read_for(screen, Offset(4), 8).unwrap().dropped, 4);
+    assert_eq!(session.authorize(observer), Err(Error::NotFound));
+    assert_eq!(session.authorize_screen(first), Err(Error::ScreenDenied));
+    let (mut other, _) = running(8);
+    other.share(second, ShareOptions::default()).unwrap();
+    assert_eq!(other.read_for(screen, Offset(4), 8), Err(Error::NotFound));
+}
+
+#[test]
+fn replacement_and_revocation_invalidate_waits_queued_responses_and_leases() {
+    let (mut session, first) = running(32);
+    let bridge = first.bridge();
+    let mut wait = session
+        .wait_for(first, Offset(0), "hello", DEFAULT_TIMEOUT)
+        .unwrap();
+    assert_eq!(wait.poll(&session), Ok(WaitPoll::Pending));
+    session.give_input(first, TTL, true).unwrap();
+    let changed = session.share(bridge, ShareOptions::default()).unwrap();
+    assert_ne!(first, changed);
+    assert!(session.input_lease().is_none());
+    assert_eq!(wait.poll(&session), Err(Error::NotFound));
+    session.append("hello").unwrap();
+    let queued = session.read_for(changed, Offset(0), 8).unwrap();
+    assert_eq!(queued.text, "hello");
+    session.give_input(changed, TTL, true).unwrap();
+    session.revoke(bridge);
+    assert!(session.input_lease().is_none());
+    assert_eq!(session.authorize(changed), Err(Error::NotFound));
+    assert_eq!(session.grant(bridge), Err(Error::NotFound));
+    let fresh = session.share(bridge, ShareOptions::default()).unwrap();
+    assert_eq!(session.authorize(changed), Err(Error::NotFound));
+    assert_eq!(
+        session.read_for(fresh, Offset(0), 8),
+        Err(Error::BeforeGrant)
+    );
+    assert_eq!(session.state(), State::Running);
+}
+
+#[test]
+fn lease_is_exclusive_private_and_expires_at_the_exact_deadline() {
+    let (mut session, grant) = running(32);
+    let other = session
+        .share(BridgeId::random(), ShareOptions::default())
+        .unwrap();
+    assert_eq!(
+        session.give_input(grant, TTL, false),
+        Err(Error::WriteDenied)
+    );
+    session.set_controller_attached(true);
+    for ttl in [Duration::from_millis(999), Duration::from_secs(301)] {
+        assert_eq!(
+            session.give_input(grant, ttl, false),
+            Err(Error::InvalidLeaseDuration)
+        );
+    }
+    session.advance_to(Duration::from_secs(1)).unwrap();
+    let lease = session.give_input(grant, TTL, false).unwrap();
+    assert_eq!(lease.expires_at, Duration::from_secs(61));
+    assert_eq!(session.lease_for(other), Ok(None));
+    assert_eq!(session.give_input(other, TTL, false), Err(Error::Busy));
+    session
+        .advance_to(lease.expires_at - Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(session.lease_for(grant), Ok(Some(lease)));
+    session.advance_to(lease.expires_at).unwrap();
+    assert_eq!(session.lease_for(grant), Ok(None));
+    let new = session
+        .give_input(other, Duration::from_secs(300), false)
+        .unwrap();
+    assert_ne!(new.id, lease.id);
+    assert_eq!(session.take_input(), Some(new));
+    assert!(session.input_lease().is_none());
+}
+
+#[test]
+fn detach_is_independent_of_child_lifetime_and_other_bridges() {
+    let (mut session, grant) = running(16);
+    let other = session
+        .share(BridgeId::random(), ShareOptions::default())
+        .unwrap();
+    session.set_controller_attached(true);
+    session
+        .give_input(grant, Duration::from_secs(1), false)
+        .unwrap();
+    session.set_controller_attached(false);
+    assert!(session.input_lease().is_none());
+    let lease = session.give_input(grant, TTL, true).unwrap();
+    session.set_controller_attached(true);
+    session.set_controller_attached(false);
+    session.revoke(other.bridge());
+    assert_eq!(session.input_lease(), Some(lease));
+    session.revoke(grant.bridge());
+    assert!(session.input_lease().is_none());
+    assert_eq!(session.state(), State::Running);
+    assert_eq!(session.append("still running"), Ok(()));
+}

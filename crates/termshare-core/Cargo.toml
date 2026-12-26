@@ -4,3 +4,10 @@ description = "Platform-independent session state and policy for Termshare"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
