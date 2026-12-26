@@ -190,6 +190,27 @@ impl Drop for Client {
     }
 }
 
+// A raw-mode fixture can read ETX even when Windows disables Ctrl+C
+// handling for a whole process group. Check a real console command too.
+#[cfg(windows)]
+fn interrupt_ping(test: &Daemon) -> Result<()> {
+    let mut shell = Client::open(
+        test,
+        &["run", "--name", "pingtest", "--", "cmd.exe", "/d", "/q"],
+    )?;
+    shell.wait("CONTROL")?;
+    // Keep the command finite if the interrupt fails, but longer than TIMEOUT.
+    shell
+        .input
+        .write_all(b"set TS_MARK=alive\rping.exe -n 30 127.0.0.1\r")?;
+    shell.wait("TTL=")?;
+    shell.input.write_all(b"\x03")?;
+    shell.input.write_all(b"echo shell-%TS_MARK%\r")?;
+    shell.wait("shell-alive")?;
+    shell.input.write_all(b"exit 0\r")?;
+    shell.finish(true)
+}
+
 fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--child") {
         return fixture();
@@ -275,6 +296,8 @@ fn main() -> Result<()> {
         );
     }
     test.wait(|i| i["viewers"] == 0 && i["state"] == "exited")?;
+    #[cfg(windows)]
+    interrupt_ping(&test)?;
     println!("M3 passed: real PTY control, view, resize, detach, crash, reattach and exit");
     Ok(())
 }

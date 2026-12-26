@@ -257,7 +257,9 @@ pub fn detach(command: &mut Command) -> Result<()> {
             check(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) })?;
         }
     }
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    // DETACHED_PROCESS already separates the daemon from the caller's
+    // console. CREATE_NEW_PROCESS_GROUP also makes descendants ignore Ctrl+C.
+    command.creation_flags(DETACHED_PROCESS);
     Ok(())
 }
 
