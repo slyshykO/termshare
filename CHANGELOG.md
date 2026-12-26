@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-26
+
 ### Added
 
 - Run programs in detached sessions, then reconnect to the same process, read its transcript or wait for output.
