@@ -6,7 +6,9 @@ Termshare runs local programs in daemon-owned pseudoterminals. You can close the
 
 ## Install a native build
 
-Choose a successful [CI run](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) for the desired commit. Download the artifact for your OS and CPU. Unpack the artifact, compare the inner archive's SHA-256 with its adjacent checksum, then extract that archive. Put the executable on PATH. It needs no Rust toolchain. See the [installation guide](docs/troubleshooting.md) and [sample Codex configuration](docs/codex.toml).
+Download the archive for your OS and CPU and its matching `.sha256` file from [GitHub Releases](https://github.com/slyshykO/termshare/releases). For an unreleased commit, download the artifact from a successful [CI run](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) and unpack it to get the same pair of files.
+
+Verify the archive's SHA-256 before extracting it. Put the executable on PATH. It needs no Rust toolchain. See the [installation guide](docs/troubleshooting.md) and [sample Codex configuration](docs/codex.toml).
 
 ## Attach and detach
 
@@ -177,6 +179,16 @@ xtask and RP2040-Zero projects keep their own versions. The command runs
 `git push` followed by `git push --tags`, which publishes **all local tags**.
 If a push fails, the release commit and tag stay local. Resolve the Git error and
 retry the two push commands without running `set-version` again.
+
+Pushing a new `vX.Y.Z` or `X.Y.Z` tag starts the [Release workflow](.github/workflows/release.yml).
+It runs CI on the tagged commit and verifies the archive names and checksums.
+Once the checks pass, it creates a [GitHub Release](https://github.com/slyshykO/termshare/releases)
+with generated notes, the Windows ZIP, Linux and macOS tarballs, and a
+`.sha256` file for each archive. Moving or deleting a tag does not publish a release.
+
+Check for other unpublished tags before running `set-version`.
+[GitHub skips tag push events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)
+when a single push sends more than three tags.
 
 ## Workspace
 

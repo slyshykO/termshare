@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    if: github.event.created && !github.event.deleted
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: termshare-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify the tested packages and publish the release
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          if [[ ! $tag =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Skipping non-release tag $tag"
+            exit 0
+          fi
+
+          shopt -s nullglob
+          assets=()
+          for target in pc-windows-msvc.zip unknown-linux-gnu.tar.gz apple-darwin.tar.gz; do
+            matches=("termshare-$tag-"*-"$target")
+            if (( ${#matches[@]} != 1 )); then
+              echo "::error::Expected one $target archive for $tag, found ${#matches[@]}"
+              exit 1
+            fi
+            archive=${matches[0]}
+            sha256sum "$archive" | diff -u "$archive.sha256" -
+            assets+=("$archive" "$archive.sha256")
+          done
+
+          # A tag can move while the native builds are running.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+          if [[ $current != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $tag no longer points to the tested commit"
+            exit 1
+          fi
+
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Termshare $tag" --generate-notes
