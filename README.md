@@ -153,7 +153,7 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 |---|---|
 | `cargo xtask build [--release]` | Build both application crates. The default profile is debug. |
 | `cargo xtask test [--release]` | Test the application and xtask. Release tests use disposable Git repositories and a local-only remote. |
-| `cargo xtask set-version X.Y.Z` | **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
+| `cargo xtask set-version X.Y.Z` | Update the workspace version and [changelog](CHANGELOG.md). **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
 | `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires only the Rust toolchain. |
 | `cargo xtask check-release` | Package and test the extracted program with 24 real PTY children. Check session limits, process cleanup and daemon resource usage. |
 | `cargo xtask check-wsl` | From Windows, launch a Windows MCP bridge under WSL2 alongside a native bridge. |
@@ -164,6 +164,11 @@ Archives and checksums go in `target/dist`. A package is a candidate until the [
 
 ### Release a version
 
+To write release notes, add them under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md)
+and commit them before running `set-version`. Use `###` headings to group changes.
+If the section is empty, the command lists non-merge commit subjects since the
+highest version tag reachable from `HEAD`. With no such tag it uses the full history.
+
 Run `cargo xtask set-version` on a clean `main` branch with its upstream
 configured. Fetch the latest tags and run `cargo xtask test` first. The version must
 be three decimal numbers without leading zeros, greater than every local release tag.
@@ -173,9 +178,11 @@ Both `0.1.0` and `v0.1.0` count. Pass the new version without the `v` prefix.
 cargo xtask set-version 0.2.0
 ```
 
-This example updates the shared version in `Cargo.toml` and the workspace entries in
-`Cargo.lock`, commits `Release v0.2.0`, and tags that commit `v0.2.0`. The standalone
-xtask and RP2040-Zero projects keep their own versions. The command runs
+This example files the notes under `## 0.2.0 - YYYY-MM-DD` using the current UTC
+date and leaves a fresh `## Unreleased` section. It commits `CHANGELOG.md` together
+with the workspace version in `Cargo.toml` and `Cargo.lock` as `Release v0.2.0`
+and tags that commit `v0.2.0`. The standalone xtask and RP2040-Zero projects
+keep their own versions. The command runs
 `git push` followed by `git push --tags`, which publishes **all local tags**.
 If a push fails, the release commit and tag stay local. Resolve the Git error and
 retry the two push commands without running `set-version` again.

@@ -3,6 +3,9 @@ use tempfile::TempDir;
 
 const REMOTE: &str = ".git/origin.git";
 const MEMBER: &str = "[package]\nname = 'demo'\nversion.workspace = true\n";
+const CHANGELOG: &str = "# Changelog\r\n\r\n## Unreleased\r\n\r\n\
+    ### Fixed\r\n\r\n- Keep UTF-8 output intact.\r\n\r\n\
+    ## 0.1.0 - 2026-01-02\r\n\r\n- Initial release.\r\n";
 
 pub(super) fn isolate(command: &mut Command) {
     // Limit every Git invocation, including the release itself, to the fixture.
@@ -66,6 +69,7 @@ fn fixture() -> Result<TempDir> {
     )?;
     fs::write(root.join("Cargo.toml"), manifest("0.1.0"))?;
     fs::write(root.join("Cargo.lock"), lockfile("0.1.0"))?;
+    fs::write(root.join("CHANGELOG.md"), CHANGELOG)?;
     run(&["add", "."])?;
     run(&["commit", "-m", "Fixture"])?;
     run(&["push", "-u", "origin", "main"])?;
@@ -83,6 +87,7 @@ fn reject(root: &Path, version: &str, message: &str) -> Result<()> {
             git(&root.join(REMOTE), &["show-ref"])?,
             fs::read(root.join("Cargo.toml"))?,
             fs::read(root.join("Cargo.lock"))?,
+            fs::read(root.join("CHANGELOG.md"))?,
         ))
     };
     let before = snapshot()?;
@@ -173,7 +178,13 @@ fn pushes_release_and_all_tags_preserving_other_versions() -> Result<()> {
     let dir = fixture()?;
     let root = dir.path();
     let remote = root.join(REMOTE);
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "Internal refactoring"],
+    )?;
+    let started = time::OffsetDateTime::now_utc().date();
     set_version(root, "0.10.0")?;
+    let finished = time::OffsetDateTime::now_utc().date();
     assert_eq!(
         fs::read_to_string(root.join("Cargo.toml"))?,
         manifest("0.10.0")
@@ -189,7 +200,23 @@ fn pushes_release_and_all_tags_preserving_other_versions() -> Result<()> {
     assert_eq!(git(root, &["status", "--porcelain"])?, "");
     assert_eq!(
         git(root, &["diff", "--name-only", "HEAD^", "HEAD"])?,
-        "Cargo.lock\nCargo.toml"
+        "CHANGELOG.md\nCargo.lock\nCargo.toml"
+    );
+    let changelog = fs::read_to_string(root.join("CHANGELOG.md"))?;
+    // The local push can finish on the other side of midnight UTC.
+    let expected = |date| {
+        CHANGELOG.replace(
+            "## Unreleased",
+            &format!("## Unreleased\r\n\r\n## 0.10.0 - {date}"),
+        )
+    };
+    assert!(
+        changelog == expected(started) || changelog == expected(finished),
+        "{changelog}"
+    );
+    assert_eq!(
+        git(&remote, &["show", "v0.10.0:CHANGELOG.md"])?,
+        changelog.trim_end()
     );
     assert_eq!(git(root, &["log", "-1", "--format=%s"])?, "Release v0.10.0");
     let head = git(root, &["rev-parse", "HEAD"])?;
@@ -210,8 +237,65 @@ fn release_can_already_have_the_requested_version() -> Result<()> {
     fs::write(root.join("Cargo.lock"), lockfile("1.0.0"))?;
     git(root, &["commit", "-am", "Prepare release"])?;
     set_version(root, "1.0.0")?;
-    assert_eq!(git(root, &["diff", "HEAD^", "HEAD"])?, "");
+    assert_eq!(
+        git(root, &["diff", "--name-only", "HEAD^", "HEAD"])?,
+        "CHANGELOG.md"
+    );
     assert_eq!(git(root, &["log", "-1", "--format=%s"])?, "Release v1.0.0");
+    Ok(())
+}
+
+#[test]
+fn empty_notes_use_commits_since_the_highest_reachable_release() -> Result<()> {
+    let dir = fixture()?;
+    let root = dir.path();
+    let run = |args: &[&str]| git(root, args);
+    let path = root.join("CHANGELOG.md");
+    fs::write(&path, "# Changelog\n\n## Unreleased\n")?;
+    run(&["commit", "-am", "Before the release"])?;
+    run(&["tag", "1.0.0"])?;
+    run(&["switch", "-c", "side", "0.1.0"])?;
+    run(&["commit", "--allow-empty", "-m", "Unmerged work"])?;
+    run(&["tag", "v1.1.0"])?;
+    run(&["switch", "main"])?;
+    run(&["commit", "--allow-empty", "-m", "Add a command"])?;
+    run(&["tag", "v1.2.0-beta"])?;
+    run(&["commit", "--allow-empty", "-m", "Fix café output"])?;
+    set_version(root, "1.2.0")?;
+    let first = fs::read_to_string(&path)?;
+    assert!(first.starts_with("# Changelog\n\n## Unreleased\n\n## 1.2.0 - "));
+    assert!(first.ends_with("\n\n- Add a command\n- Fix café output\n"));
+    assert!(!first.contains("Before the release") && !first.contains("Unmerged work"));
+
+    // The new v-prefixed tag now bounds the next release, even with no commits.
+    set_version(root, "1.2.1")?;
+    let second = fs::read_to_string(&path)?;
+    assert!(second.contains("## 1.2.1 - "));
+    assert!(second.contains("- No additional changes recorded.\n\n## 1.2.0"));
+    assert_eq!(second.matches("- Add a command").count(), 1);
+    assert!(!second.contains("- Release v1.2.0"));
+    Ok(())
+}
+
+#[test]
+fn invalid_changelog_fails_before_writing_release_files() -> Result<()> {
+    let dir = fixture()?;
+    let root = dir.path();
+    for (text, message) in [
+        ("# Changelog\n", "Missing ## Unreleased"),
+        (
+            "## Unreleased\n\n## Unreleased\n",
+            "Duplicate ## Unreleased",
+        ),
+        (
+            "## Unreleased\n\n## 1.0.0 - 2026-01-02\n",
+            "already contains 1.0.0",
+        ),
+    ] {
+        fs::write(root.join("CHANGELOG.md"), text)?;
+        git(root, &["commit", "-am", "Malformed changelog"])?;
+        reject(root, "1.0.0", message)?;
+    }
     Ok(())
 }
 

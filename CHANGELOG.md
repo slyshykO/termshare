@@ -1,0 +1,28 @@
+# Termshare changelog
+
+## Unreleased
+
+### Added
+
+- Run programs in detached sessions, then reconnect to the same process, read its transcript or wait for output.
+- Attach in read-only mode or take control of a session. Resize the terminal and detach without stopping the child.
+- Share a session with MCP clients. Grant each connection separate read access or a time-limited turn at the keyboard.
+- Test serial input and control handoff with the RP2040-Zero fixture.
+- Download native Windows, Linux and macOS packages with SHA-256 checksums from GitHub Releases.
+
+### Changed
+
+- The CLI reports the Git tag or commit description in `termshare --version`.
+- Build, test, package and release commands now run through `cargo xtask`. The release command updates this changelog.
+
+### Fixed
+
+- Ctrl+C reaches Windows console programs such as `ping` when you control an attached session.
+
+## 0.1.0 - 2026-12-26
+
+### Added
+
+- The core library tracks session state, bounded UTF-8 transcripts, independent waits and per-client permissions.
+- The initial CLI validates arguments and displays help and version information.
+- A native PTY fixture exercises terminal input, resizing and output at process exit.

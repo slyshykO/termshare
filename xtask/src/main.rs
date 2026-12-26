@@ -13,7 +13,7 @@ enum Task {
     Build(Profile),
     /// Test the workspace and xtask, including releases to a temporary Git remote.
     Test(Profile),
-    /// Commit the workspace version, tag vX.Y.Z, then push main and all local tags.
+    /// Commit the workspace version and changelog, tag vX.Y.Z, then push main and all local tags.
     SetVersion {
         /// A release higher than every local release tag. Requires a clean main branch.
         #[arg(value_name = "X.Y.Z")]

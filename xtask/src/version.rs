@@ -8,6 +8,7 @@ use std::{
 };
 use toml_edit::{Document, Item, Table};
 
+mod changelog;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +49,10 @@ fn release_key(version: &str) -> Option<[(usize, &str); 3]> {
     Some(numbers.map(|n| (n.len(), n)))
 }
 
+fn tag_version(tag: &str) -> &str {
+    tag.strip_prefix('v').unwrap_or(tag)
+}
+
 fn validate(root: &Path, version: &str) -> Result<()> {
     let target = release_key(version)
         .filter(|parts| parts.iter().all(|(_, n)| n.parse::<u64>().is_ok()))
@@ -75,7 +80,7 @@ fn validate(root: &Path, version: &str) -> Result<()> {
     );
 
     let tags = git(root, &["tag", "--list"])?;
-    let releases = tags.lines().map(|tag| tag.strip_prefix('v').unwrap_or(tag));
+    let releases = tags.lines().map(tag_version);
     ensure!(
         !releases.clone().any(|tag| tag == version),
         "Release tag v{version} or {version} already exists."
@@ -111,7 +116,7 @@ fn version_range(table: &Table) -> Result<Range<usize>> {
     Ok(span.start + 1..span.end - 1)
 }
 
-fn release_edits(root: &Path, version: &str) -> Result<[Edit; 2]> {
+fn release_edits(root: &Path, version: &str) -> Result<[Edit; 3]> {
     let path = root.join("Cargo.toml");
     let before = fs::read_to_string(&path)?;
     let manifest = Document::parse(&before)?;
@@ -183,6 +188,7 @@ fn release_edits(root: &Path, version: &str) -> Result<[Edit; 2]> {
             before,
             after,
         },
+        changelog::edit(root, version)?,
     ])
 }
 
@@ -198,18 +204,17 @@ pub fn set_version(root: &Path, version: &str) -> Result<()> {
                 println!("Updated {}", edit.path.display());
             }
         }
-        // An untagged commit can already contain the desired version.
         git(
             root,
             &[
                 "commit",
                 "--only",
-                "--allow-empty",
                 "-m",
                 &format!("Release {tag}"),
                 "--",
                 "Cargo.toml",
                 "Cargo.lock",
+                "CHANGELOG.md",
             ],
         )?;
         Ok(())
