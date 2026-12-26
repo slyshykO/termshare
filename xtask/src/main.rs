@@ -26,23 +26,28 @@ enum Task {
     },
 }
 
-fn run(program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(program)
-        .args(args)
+fn cargo() -> Command {
+    Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let status = command
         .status()
-        .with_context(|| format!("could not launch {program}"))?;
-    ensure!(status.success(), "{program} {args:?} failed with {status}");
+        .with_context(|| format!("could not launch {command:?}"))?;
+    ensure!(status.success(), "{command:?} failed with {status}");
     Ok(())
 }
 
 fn mcp(args: &[&str], wsl: bool) -> Result<()> {
     ensure!(!wsl || cfg!(windows), "run the WSL check from Windows");
-    let mut command = vec!["test", "--locked", "-p", "termshare", "--test", "mcp", "--"];
-    command.extend_from_slice(args);
+    let mut command = cargo();
+    command
+        .args(["test", "--locked", "-p", "termshare", "--test", "mcp", "--"])
+        .args(args);
     if wsl {
-        command.push("--wsl");
+        command.arg("--wsl");
     }
-    run("cargo", &command)
+    run(&mut command)
 }
 
 fn check_ssh() -> Result<()> {
@@ -62,18 +67,9 @@ fn check_ssh() -> Result<()> {
     );
     for name in ["host", "id"] {
         let path = dir.path().join(name);
-        run(
-            "ssh-keygen",
-            &[
-                "-q",
-                "-t",
-                "ed25519",
-                "-N",
-                "",
-                "-f",
-                path.to_str().unwrap(),
-            ],
-        )?;
+        run(Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(path))?;
     }
     let public = fs::read_to_string(dir.path().join("host.pub"))?;
     fs::write(dir.path().join("known_hosts"), format!("fixture {public}"))?;
@@ -98,12 +94,12 @@ fn check_ssh() -> Result<()> {
 
 fn main() -> Result<()> {
     let task = Task::parse();
-    env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     match task {
         Task::Package => package::build(),
         Task::CheckRelease => {
             package::build()?;
-            run("dotnet", &["fsi", "--exec", "build/CheckResources.fsx"])
+            run(Command::new("dotnet").args(["fsi", "--exec", "build/CheckResources.fsx"]))
         }
         Task::CheckWsl => mcp(&[], true),
         Task::CheckSsh => check_ssh(),

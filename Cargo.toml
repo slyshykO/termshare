@@ -1,6 +1,5 @@
 [workspace]
-members = ["crates/termshare-core", "crates/termshare", "crates/xtask"]
-default-members = ["crates/termshare-core", "crates/termshare"]
+members = ["crates/termshare-core", "crates/termshare"]
 resolver = "3"
 
 [workspace.package]
@@ -40,9 +39,3 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 jsonschema = { version = "0.67", default-features = false }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
-
-# Native release archives (xtask only).
-flate2 = "1"
-sha2 = "0.11"
-tar = { version = "0.4", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

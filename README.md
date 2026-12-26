@@ -144,7 +144,7 @@ To interact with the child directly, append `-- --child` to the fixture command.
 
 ## Release tasks
 
-Run `cargo xtask --help` for the available tasks. These use the locked workspace and never publish a version.
+Run `cargo xtask --help` from the repository root. The alias builds the tool for the host using its own [manifest](xtask/Cargo.toml) and [lockfile](xtask/Cargo.lock). Packaging uses the application lockfile to build Termshare. These tasks never publish a version.
 
 | Task | What it exercises |
 |---|---|
@@ -197,6 +197,6 @@ retry the two push commands without running `set-version` again.
 
 - [termshare-core](crates/termshare-core/src/lib.rs) holds platform-independent state. Its [tests](crates/termshare-core/tests) cover concurrent reads, Unicode paging, incremental matching, grants and lifecycle deadlines.
 - [termshare](crates/termshare/src/main.rs) is the single application binary. It contains the [CLI](crates/termshare/src/cli/mod.rs) and modules for the daemon, PTY, terminal, IPC and MCP adapters.
-- [xtask](crates/xtask/src/main.rs) runs development and release checks. It is excluded from default builds and release archives.
+- [xtask](xtask/src/main.rs) is a standalone workspace. Root `cargo test --workspace` covers the two application crates. Run `cargo test --manifest-path xtask/Cargo.toml --target host-tuple --locked` to test the tool separately.
 - [Implementation plan](Termshare_Implementation_Plan.md) covers milestones and acceptance criteria. The initial workspace locks only the dependencies used by this build.
 - [Local IPC](docs/ipc-v1.md), [MCP tools](docs/mcp-v1.md) and [hardware checklist](docs/hardware-checklist.md) describe the interfaces and manual checks.

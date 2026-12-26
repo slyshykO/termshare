@@ -38,7 +38,7 @@ fn output(cmd: &mut Command) -> Result<String> {
 }
 
 fn compile(host: &str) -> Result<(PathBuf, BTreeSet<String>)> {
-    let messages = output(Command::new("cargo").args([
+    let messages = output(crate::cargo().args([
         "build",
         "--locked",
         "--release",
@@ -177,7 +177,7 @@ pub(super) fn build() -> Result<()> {
         ids.len()
     );
 
-    let metadata = output(Command::new("cargo").args([
+    let metadata = output(crate::cargo().args([
         "metadata",
         "--locked",
         "--format-version",
