@@ -1,2 +1,2 @@
 [alias]
-xtask = "run --target host-tuple --locked --quiet --manifest-path xtask/Cargo.toml --"
+xtask = "run --target host-tuple --quiet --manifest-path xtask/Cargo.toml --"
