@@ -1,12 +1,12 @@
 //! Native containers with the same flat install layout on every host.
-use super::{DOCS, EXE, NOTICES};
+use super::{DOCS, EXE, NOTICES, SERIAL};
 use anyhow::Result;
 use std::{fs::File, path::Path};
 
 pub(super) const EXTENSION: &str = if cfg!(windows) { "zip" } else { "tar.gz" };
 
 fn entries() -> impl Iterator<Item = &'static str> {
-    [EXE, NOTICES].into_iter().chain(DOCS)
+    [EXE, SERIAL, NOTICES].into_iter().chain(DOCS)
 }
 
 #[cfg(windows)]
@@ -37,7 +37,11 @@ pub(super) fn pack(stage: &Path, path: &Path) -> Result<()> {
         let file = File::open(stage.join(name))?;
         // A Windows-mounted checkout in WSL can mark every file executable.
         let mut header = tar::Header::new_gnu();
-        header.set_mode(if name == EXE { 0o755 } else { 0o644 });
+        header.set_mode(if matches!(name, EXE | SERIAL) {
+            0o755
+        } else {
+            0o644
+        });
         header.set_size(file.metadata()?.len());
         tar.append_data(&mut header, name, file)?;
     }

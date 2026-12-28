@@ -1,5 +1,5 @@
 //! Exercise the extracted copy in a fresh runtime with no tools on PATH.
-use super::{EXE, cli::Cli};
+use super::{EXE, SERIAL, cli::Cli};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
@@ -16,15 +16,37 @@ fn check_pty(cli: &Cli<'_>, version: &str) -> Result<()> {
         status.split_whitespace().any(|s| s == "ipc=v1"),
         "unexpected daemon status: {status}"
     );
-    let id = cli.run(&[
-        "run",
-        "--name",
-        "smoke",
-        "--detached",
-        "--",
-        EXE,
-        "--version",
-    ])?;
+    check_child(
+        cli,
+        &[
+            "run",
+            "--name",
+            "smoke",
+            "--detached",
+            "--",
+            EXE,
+            "--version",
+        ],
+        version,
+    )?;
+    check_child(
+        cli,
+        &[
+            "run",
+            "--name",
+            "uart",
+            "--detached",
+            "--serial",
+            "--",
+            SERIAL,
+            "--version",
+        ],
+        "termshare-serial ",
+    )
+}
+
+fn check_child(cli: &Cli<'_>, args: &[&str], version: &str) -> Result<()> {
+    let id = cli.run(args)?;
     let start = Instant::now();
     loop {
         let info: Value = serde_json::from_str(&cli.run(&["info", &id, "--json"])?)?;

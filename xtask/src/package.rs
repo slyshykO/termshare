@@ -1,4 +1,4 @@
-//! Package only the release executable Cargo actually built for this host.
+//! Package the release executables Cargo actually built for this host.
 mod archive;
 mod cli;
 mod resources;
@@ -23,6 +23,11 @@ const EXE: &str = if cfg!(windows) {
 } else {
     "termshare"
 };
+const SERIAL: &str = if cfg!(windows) {
+    "termshare-serial.exe"
+} else {
+    "termshare-serial"
+};
 const DOCS: [&str; 3] = ["codex.toml", "troubleshooting.md", "release-checks.md"];
 const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 
@@ -39,7 +44,7 @@ fn output(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?.trim_end().to_owned())
 }
 
-fn compile(host: &str) -> Result<(PathBuf, BTreeSet<String>)> {
+fn compile(host: &str) -> Result<(PathBuf, PathBuf, BTreeSet<String>)> {
     let messages = output(crate::cargo().args([
         "build",
         "--locked",
@@ -48,12 +53,14 @@ fn compile(host: &str) -> Result<(PathBuf, BTreeSet<String>)> {
         host,
         "-p",
         "termshare",
-        "--bin",
-        "termshare",
+        "-p",
+        "termshare-serial",
+        "--bins",
         "--message-format",
         "json-render-diagnostics",
     ]))?;
     let mut binary = None;
+    let mut serial = None;
     let mut ids = BTreeSet::new();
     for line in messages.lines() {
         let item: Value = serde_json::from_str(line)?;
@@ -64,15 +71,18 @@ fn compile(host: &str) -> Result<(PathBuf, BTreeSet<String>)> {
                     .context("missing Cargo package ID")?
                     .to_owned(),
             );
-            if item["target"]["name"] == "termshare"
-                && let Some(path) = item["executable"].as_str()
-            {
-                binary = Some(PathBuf::from(path));
+            if let Some(path) = item["executable"].as_str() {
+                match item["target"]["name"].as_str() {
+                    Some("termshare") => binary = Some(PathBuf::from(path)),
+                    Some("termshare-serial") => serial = Some(PathBuf::from(path)),
+                    _ => {}
+                }
             }
         }
     }
     Ok((
         binary.context("Cargo did not produce the native binary")?,
+        serial.context("Cargo did not produce termshare-serial")?,
         ids,
     ))
 }
@@ -124,6 +134,9 @@ fn notices(metadata: Metadata, compiled: &BTreeSet<String>) -> Result<String> {
     let mut text = String::from(
         "Termshare third-party notices\nThe following notices apply to their respective dependencies.\n",
     );
+    // The adapted monitor is a workspace member, excluded from the loop below.
+    text.push_str("\ntermshare-serial includes code adapted from https://github.com/dhylands/serial-monitor\n");
+    text.push_str(include_str!("../../crates/termshare-serial/LICENSE"));
     for id in compiled.difference(&metadata.workspace_members) {
         let pkg = packages
             .get(id)
@@ -171,11 +184,11 @@ pub(super) fn build(check_resources: bool) -> Result<()> {
         .lines()
         .find_map(|s| s.strip_prefix("host: "))
         .context("missing rustc host")?;
-    let (binary, ids) = compile(host)?;
+    let (binary, serial, ids) = compile(host)?;
     let version = output(Command::new(&binary).arg("--version"))?;
     println!(
         "{version} on {host}, {} bytes, {} crates",
-        binary.metadata()?.len(),
+        binary.metadata()?.len() + serial.metadata()?.len(),
         ids.len()
     );
 
@@ -195,6 +208,7 @@ pub(super) fn build(check_resources: bool) -> Result<()> {
     let stage = work.path().join("package");
     fs::create_dir(&stage)?;
     fs::copy(&binary, stage.join(EXE))?;
+    fs::copy(&serial, stage.join(SERIAL))?;
     for doc in DOCS {
         fs::copy(Path::new("docs").join(doc), stage.join(doc))?;
     }

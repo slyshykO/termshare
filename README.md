@@ -8,7 +8,7 @@ Termshare runs local programs in daemon-owned pseudoterminals. You can close the
 
 Download the archive for your OS and CPU and its matching `.sha256` file from [GitHub Releases](https://github.com/slyshykO/termshare/releases). For an unreleased commit, download the artifact from a successful [CI run](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) and unpack it to get the same pair of files.
 
-Verify the archive's SHA-256 before extracting it. Put the executable on PATH. It needs no Rust toolchain. See the [installation guide](docs/troubleshooting.md) and [sample Codex configuration](docs/codex.toml).
+Verify the archive's SHA-256 before extracting it. Put `termshare` and `termshare-serial` on PATH. Neither needs a Rust toolchain. See the [installation guide](docs/troubleshooting.md) and [sample Codex configuration](docs/codex.toml).
 
 ## Attach and detach
 
@@ -63,6 +63,44 @@ termshare daemon stop
 - The caller resolves the executable and `--cwd`. Pass UTF-8 arguments after `--` and explicitly select a shell for shell syntax. Windows launches `.exe` files. The [environment allowlist](crates/termshare/src/pty/mod.rs) includes PATH, home, locale, system and temporary directories. TERM is `xterm-256color`. Add `--ssh-auth-sock` to forward SSH_AUTH_SOCK.
 - Use `--serial` for external serial clients. It suppresses automatic cursor replies except the initial Windows ConPTY handshake. For ordinary shells the daemon answers up to eight position requests per second. Stopping a serial client does not stop the attached board.
 
+## Connect to a serial device
+
+`termshare-serial` is a separate terminal program adapted from Dave Hylands'
+[serial-monitor](https://github.com/dhylands/serial-monitor/tree/a43047e55b8069a482370cf3d8cc9f1a822075dc)
+under the [MIT license](crates/termshare-serial/LICENSE). Run it directly for a quick console.
+Replace the example path with your device, such as `COM3` on Windows or a `/dev/cu.*` device on macOS.
+
+```sh
+termshare-serial --list
+termshare-serial --port /dev/ttyACM0 --baud 115200
+```
+
+Press **Ctrl+X** to close the port. Use `-y` to make Ctrl+Y the exit key instead.
+The default settings are 115200 baud, 8 data bits, no parity, 1 stop bit, no flow control and no local echo.
+Enter sends CR. Use `--enter lf` or `--enter crlf` to translate each incoming CR, including those from MCP.
+Use `--echo` if the device doesn't echo input. See `termshare-serial --help` for all line settings.
+
+To keep the port open across detach and reattach, close the standalone console first.
+With the daemon running, start the monitor as a serial child.
+
+```sh
+termshare run --name uart --serial -- termshare-serial --port /dev/ttyACM0
+```
+
+Press **Ctrl+]** then **d** to detach and run `termshare attach uart` to reconnect.
+Use `termshare stop uart` to close it from another terminal. A disconnect ends the monitor without an automatic reconnect.
+
+Use `--list` to inspect devices or `--find` to print one matching port name for a script.
+USB filters (`--vid`, `--pid`, `--serial`, `--manufacturer`, `--product`) combine and match substrings
+or quoted patterns with `*` and `?`. Port names are exact unless you use a wildcard.
+If several ports match, narrow the filters or use `--index 0` for the first name in sorted order.
+An exact `--port` alone can also open a stable Linux `/dev/serial/by-id/…` path directly.
+
+```sh
+termshare-serial --list --product '*Serial*'
+termshare-serial --find --serial TS-RP2040-TEST
+```
+
 ## Share a session with an MCP client
 
 Start a session as above. Configure the client to launch `termshare mcp --label codex` over stdio. With the executable on PATH, the Codex CLI registration command is
@@ -97,7 +135,7 @@ A bridge with input can execute commands through the connected program, includin
 
 ## Test on a board
 
-The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in test checks two bridges, human takeover, exactly one physical action after retry and immediate port reuse. Normal host tests never open a serial port.
+The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in test checks two bridges, human takeover, exactly one physical action after retry and immediate port reuse. Normal host tests never open physical serial ports. The [Linux serial test](crates/termshare-serial/tests/terminal.rs) uses two private PTYs to check byte transfer, exit, port reuse and disconnect.
 
 On Windows, use `cr` or `none` with `--serial`. The daemon rejects LF and CRLF endings for serial MCP input and blocks MCP Ctrl+C for serial `plink.exe`. Human Ctrl+C stopped Plink in our test.
 
@@ -118,12 +156,13 @@ require Git. From the workspace root, run
 cargo xtask build
 cargo run --locked -p termshare -- --version
 cargo run --locked -p termshare -- --help
+cargo run --locked -p termshare-serial -- --help
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo xtask test
 ```
 
-The binary embeds the output of `git describe --tags --dirty=+ --always` at build time.
+The `termshare` binary embeds the output of `git describe --tags --dirty=+ --always` at build time.
 Both `-V` and `--version` show the tag on a tagged commit, a description such as
 `0.1.0-3-gabcdef0` after three more commits, or a short commit hash when no tag is
 reachable. Changes to tracked files add a trailing `+`. Builds without Git or a
@@ -151,7 +190,7 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 
 | Task | What it does |
 |---|---|
-| `cargo xtask build [--release]` | Build both application crates. The default profile is debug. |
+| `cargo xtask build [--release]` | Build the workspace, including both executables. The default profile is debug. |
 | `cargo xtask test [--release]` | Test the application and xtask. Release tests use disposable Git repositories and a local-only remote. |
 | `cargo xtask set-version X.Y.Z` | Update the workspace version and [changelog](CHANGELOG.md). **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
 | `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires only the Rust toolchain. |

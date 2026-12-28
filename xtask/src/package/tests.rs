@@ -12,6 +12,7 @@ fn archive_has_only_install_files_at_the_root() -> Result<()> {
     let path = source.path().join(name);
     let files = [
         EXE,
+        SERIAL,
         NOTICES,
         "codex.toml",
         "troubleshooting.md",
@@ -32,7 +33,7 @@ fn archive_has_only_install_files_at_the_root() -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
                 file.metadata()?.permissions().mode() & 0o111 != 0,
-                name == EXE
+                matches!(name, EXE | SERIAL)
             );
         }
     }
@@ -73,6 +74,7 @@ fn notices_require_text_only_for_compiled_external_packages() -> Result<()> {
         &ids,
     )?;
     assert!(text.contains("dependency 1.2.3"));
+    assert!(text.contains("Copyright (c) 2019 Dave Hylands"));
     assert!(text.contains("Declared terms") && text.contains("Extra notice"));
     assert!(!text.contains("unused"));
     Ok(())

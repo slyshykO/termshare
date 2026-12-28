@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Connect to serial devices with the bundled `termshare-serial` monitor, either directly or inside a detachable Termshare session.
+- List ports with `--list` or use `--find` to get a single port name for scripts. Filter by USB identifiers, manufacturer, product or serial number. If several ports match, narrow the filters or choose one with `--index`.
+- Configure baud rate, data bits, parity, stop bits, flow control, local echo and Enter line endings. Press Ctrl+X to close the monitor or use `-y` to reserve Ctrl+Y for exit.
+
 ## 0.2.0 - 2026-12-26
 
 ### Added
