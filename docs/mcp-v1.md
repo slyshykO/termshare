@@ -56,4 +56,4 @@ A successful receipt such as `{"data":{"seq":1,"written_bytes":11,"before":"500"
 - Cancelling a request sends no keystrokes. A write already dispatched may finish even after takeover. On `outcome_unknown` or a lost response, stop sending and have the owner inspect the device and command line. After a partial or timed-out write, run `termshare take SESSION` once the writer has returned, then explicitly grant a new turn if appropriate.
 - The foreground daemon reports write metadata on stderr, including time, session and bridge IDs, byte count, sequence and result. It omits command contents.
 
-The [integration test](../crates/termshare/tests/mcp.rs) runs both protocol versions against a private daemon and validates responses against the exported [tool schemas](../Termshare_Implementation_Plan.md#10-mcp-tools-and-schemas). Run it with `cargo test --locked --test mcp`.
+The [integration test](../crates/termshare/tests/mcp.rs) runs both protocol versions against a private daemon and validates responses against the exported [tool schemas](blueprints/Termshare_Implementation_Plan.md#10-mcp-tools-and-schemas). Run it with `cargo test --locked --test mcp`.

@@ -4,7 +4,7 @@ Termshare runs local programs in daemon-owned pseudoterminals. You can close the
 
 **Current status (M6)** — Multiple MCP clients can independently read output and wait for prompts. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard. Review the [tested combinations and known exceptions](docs/release-checks.md) before sharing a device.
 
-The [MCP improvement plan](docs/mcp-improvements.md) proposes connection diagnostics and new ways to wait for serial output.
+The [MCP improvement plan](docs/blueprints/mcp-improvements.md) proposes connection diagnostics and new ways to wait for serial output.
 
 ## Install a native build
 
@@ -245,5 +245,5 @@ when a single push sends more than three tags.
 - [termshare-core](crates/termshare-core/src/lib.rs) holds platform-independent state. Its [tests](crates/termshare-core/tests) cover concurrent reads, Unicode paging, incremental matching, grants and lifecycle deadlines.
 - [termshare](crates/termshare/src/main.rs) is the single application binary. It contains the [CLI](crates/termshare/src/cli/mod.rs) and modules for the daemon, PTY, terminal, IPC and MCP adapters.
 - [xtask](xtask/src/main.rs) is a standalone workspace. Root `cargo test --workspace` covers the two application crates. Run `cargo test --manifest-path xtask/Cargo.toml --target host-tuple --locked` to test the tool separately.
-- [Implementation plan](Termshare_Implementation_Plan.md) covers milestones and acceptance criteria. The initial workspace locks only the dependencies used by this build.
+- [Implementation plan](docs/blueprints/Termshare_Implementation_Plan.md) covers milestones and acceptance criteria. The initial workspace locks only the dependencies used by this build.
 - [Local IPC](docs/ipc-v1.md), [MCP tools](docs/mcp-v1.md) and [hardware checklist](docs/hardware-checklist.md) describe the interfaces and manual checks.

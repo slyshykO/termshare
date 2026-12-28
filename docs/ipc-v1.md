@@ -1,6 +1,6 @@
 # Local IPC v1
 
-The [IPC design](../Termshare_Implementation_Plan.md#9-ipc-v1) describes the full protocol. M6 implements the following subset.
+The [IPC design](blueprints/Termshare_Implementation_Plan.md#9-ipc-v1) describes the full protocol. M6 implements the following subset.
 
 Both endpoint records carry a numeric `protocol` field. An absent field means the original v1 format. Clients reject an explicit mismatch before sending the token. The daemon checks the version on each frame. The owner ping includes the daemon build and protocol. Use `daemon status` to compare builds, then finish the sessions and restart with matching binaries when upgrading. A common frame version alone does not guarantee that older builds implement newer operations.
 
