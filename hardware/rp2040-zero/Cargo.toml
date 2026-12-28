@@ -6,6 +6,12 @@ publish = false
 
 # Keep the embedded target and its release profile separate from the host CLI.
 [workspace]
+members = ["compat/bare-metal", "compat/paste"]
+
+# These names are required by cortex-m, rp2040-hal and pio. See README.md.
+[patch.crates-io]
+bare-metal = { path = "compat/bare-metal" }
+paste = { path = "compat/paste" }
 
 [dependencies]
 heapless = "0.9"

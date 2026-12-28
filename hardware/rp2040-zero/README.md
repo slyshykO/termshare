@@ -16,6 +16,26 @@ elf2uf2-rs target/thumbv6m-none-eabi/release/termshare-rp2040-zero target/termsh
 
 **Flashing replaces the installed firmware.** Use a spare board. Hold BOOT while connecting USB, then release it. Verify the `RPI-RP2` volume belongs to that board and copy the generated UF2 to it. The disk should disappear and a serial port should appear. Look for USB product `RP2040-Zero serial fixture`, serial `TS-RP2040-TEST`. The test identifiers are for local development.
 
+## Dependency compatibility
+
+Two [Cargo patches](Cargo.toml) apply only to this firmware workspace.
+The HAL and Cortex-M libraries require the original package names, so
+`cargo tree` shows local paths and versions ending in `+termshare`.
+The fixture no longer builds the unmaintained crates.io implementations.
+
+- [`compat/paste`](compat/paste/src/lib.rs) re-exports the `pastey` macro
+  for `rp2040-hal` and `pio`.
+- [`compat/bare-metal`](compat/bare-metal/src/lib.rs) provides only the
+  interrupt marker and legacy interrupt-number trait required by `cortex-m`
+  0.7. Its mutex comes from `critical-section`. The HAL's USB driver uses
+  `critical_section::with` to lock shared state across cores. Masking
+  interrupts on one core cannot protect against access from the other core.
+
+When upgrading dependencies, check `cargo tree --locked -i paste` and
+`cargo tree --locked -i bare-metal` here. Remove each patch, workspace member
+and adapter once its last upstream consumer has migrated. Rebuild the firmware
+and run `cargo xtask audit` from the repository root.
+
 ## Run the physical MCP check
 
 Install Plink on PATH and close other clients of the fixture port. From the Termshare repository root, replace `COM3` with the fixture's port. This writes to the selected device. Use only a board running this firmware.

@@ -31,7 +31,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target thumbv6m-none-eabi
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable test --lib --locked --target host-tuple
-      - run: cargo +stable clippy --release --locked -- -D warnings
+      - run: cargo +stable clippy --workspace --release --locked -- -D warnings
       - run: cargo +stable build --release --locked
 
   test:

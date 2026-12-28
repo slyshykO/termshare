@@ -1,0 +1,13 @@
+[package]
+name = "bare-metal"
+version = "0.2.5+termshare"
+edition = "2024"
+publish = false
+description = "Interrupt compatibility types required by cortex-m 0.7 for the Termshare fixture"
+
+[features]
+# Required by cortex-m 0.7.
+const-fn = []
+
+[dependencies]
+critical-section = "1.2"
