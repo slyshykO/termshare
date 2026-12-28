@@ -1,5 +1,7 @@
 # MCP v1
 
+For step-by-step setup, see [Connect Claude Code to Termshare](claude-code.md).
+
 The [bridge](../crates/termshare/src/mcp) runs as `termshare mcp --label codex`. Launch one process per client with stdin and stdout piped. Each line on stdout is a JSON-RPC message. Diagnostics go to stderr. The Rust MCP SDK handles discovery and request metadata for 2026-07-28 and initialization for 2025-11-25.
 
 ## Grant access
