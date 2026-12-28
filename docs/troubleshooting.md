@@ -1,5 +1,7 @@
 # Install and troubleshoot Termshare
 
+See the [usage manual](usage.md) for a walkthrough of shell sessions, serial ports and MCP access.
+
 Compare the archive SHA-256 with the adjacent `.sha256` file before extracting it. Use `Get-FileHash` in PowerShell, `sha256sum` on Linux or `shasum -a 256` on macOS. Put both executables in a trusted directory on PATH. The archive includes third-party notices and a sample Codex configuration. Install other child programs such as SSH or Plink separately.
 
 Run `termshare-serial --list` to identify your port. With the daemon running, try `termshare run --name uart --serial -- termshare-serial --port COM3`, replacing COM3 with your port. Ctrl+] then d detaches. Ctrl+X closes the monitor.

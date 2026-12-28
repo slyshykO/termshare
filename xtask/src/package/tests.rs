@@ -14,6 +14,7 @@ fn archive_has_only_install_files_at_the_root() -> Result<()> {
         EXE,
         SERIAL,
         NOTICES,
+        "usage.md",
         "codex.toml",
         "troubleshooting.md",
         "release-checks.md",

@@ -28,7 +28,12 @@ const SERIAL: &str = if cfg!(windows) {
 } else {
     "termshare-serial"
 };
-const DOCS: [&str; 3] = ["codex.toml", "troubleshooting.md", "release-checks.md"];
+const DOCS: [&str; 4] = [
+    "usage.md",
+    "codex.toml",
+    "troubleshooting.md",
+    "release-checks.md",
+];
 const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 
 fn output(cmd: &mut Command) -> Result<String> {

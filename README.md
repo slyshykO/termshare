@@ -2,6 +2,8 @@
 
 Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
+Start with the [Termshare usage manual](docs/usage.md) for a first shell session, a persistent serial console and step-by-step MCP access.
+
 **Current status** — Multiple MCP clients can independently read output, wait for one of several prompts or detect a quiet interval. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard. Review the [tested combinations and known exceptions](docs/release-checks.md) before sharing a device.
 
 For board bring-up, see [MCP examples](docs/mcp-v1.md#watch-a-boot) and the [implementation plan](docs/blueprints/mcp-improvements.md).

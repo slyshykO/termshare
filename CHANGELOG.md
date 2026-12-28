@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- The [usage manual](docs/usage.md) covers terminal sessions, serial consoles and MCP access. Release archives include an offline copy.
+
 ## 0.4.0 - 2026-12-28
 
 ### Added
