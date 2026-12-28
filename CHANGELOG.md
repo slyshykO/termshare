@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-28
+
 ### Added
 
 - Inspect live MCP connections, grants and input leases with `termshare doctor [SESSION] [--json]`.
