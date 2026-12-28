@@ -4,6 +4,8 @@ Termshare runs local programs in daemon-owned pseudoterminals. You can close the
 
 **Current status (M6)** — Multiple MCP clients can independently read output and wait for prompts. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard. Review the [tested combinations and known exceptions](docs/release-checks.md) before sharing a device.
 
+The [MCP improvement plan](docs/mcp-improvements.md) proposes connection diagnostics and new ways to wait for serial output.
+
 ## Install a native build
 
 Download the archive for your OS and CPU and its matching `.sha256` file from [GitHub Releases](https://github.com/slyshykO/termshare/releases). For an unreleased commit, download the artifact from a successful [CI run](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) and unpack it to get the same pair of files.
