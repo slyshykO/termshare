@@ -5,6 +5,7 @@
 ### Added
 
 - The [usage manual](docs/usage.md) covers terminal sessions, serial consoles and MCP access. Release archives include an offline copy.
+- Run `cargo xtask audit` to check all three Cargo lockfiles against RustSec. Tagged releases require a successful audit before publication.
 
 ## 0.4.0 - 2026-12-28
 

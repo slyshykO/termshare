@@ -32,11 +32,16 @@ The [simulated board test](https://github.com/slyshykO/termshare/blob/main/crate
 
 ## Reproduce
 
+Run `cargo xtask audit` from the repository root with `cargo-audit` on PATH.
+The [setup instructions](https://github.com/slyshykO/termshare#audit-dependencies)
+use the same tool version as the release workflow. Publication requires a
+successful scan of the application, xtask and RP2040-Zero lockfiles.
+
 Run `cargo xtask test` to test the application and the release tooling. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first.
 
 Run `cargo xtask package` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. It prints the combined executable size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs both extracted executables with a private runtime and only the install directory on PATH. It launches `termshare-serial --version` in a serial session without opening a device. Confirm the archive on a clean workstation before distribution.
 
-Run `cargo xtask check-release` for the full check on Windows, Linux or macOS. Before writing the archive and checksum to `target/dist`, xtask runs the extracted executable with a fresh daemon. Each of three batches starts eight shells, checks that the ninth is refused, stops the shells and verifies that the processes exited. The retained session count must return to eight or fewer within five seconds.
+Run `cargo xtask check-release` for the native package checks on Windows, Linux or macOS. Before writing the archive and checksum to `target/dist`, xtask runs the extracted executable with a fresh daemon. Each of three batches starts eight shells, checks that the ninth is refused, stops the shells and verifies that the processes exited. The retained session count must return to eight or fewer within five seconds.
 
 The check reports idle CPU time over one second and peak memory after each batch. It fails if the third batch leaves more than four additional threads or eight additional handles compared with the first batch. On Unix the handle count measures open file descriptors. Compare growth within a run because absolute values vary by machine.
 

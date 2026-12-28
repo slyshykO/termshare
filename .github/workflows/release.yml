@@ -10,6 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  audit:
+    name: RustSec dependency audit
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable install cargo-audit --locked --version 0.23.0 --no-default-features
+      - run: cargo +stable xtask audit
+
   checks:
     if: github.event.created && !github.event.deleted
     uses: ./.github/workflows/ci.yml
@@ -17,7 +30,7 @@ jobs:
       optional_macos: true
 
   publish:
-    needs: checks
+    needs: [checks, audit]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

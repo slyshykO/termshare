@@ -3,12 +3,15 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use std::{env, fs, path::Path, process::Command};
 
+mod audit;
 mod package;
 mod version;
 
 #[derive(Parser)]
 #[command(bin_name = "cargo xtask", about)]
 enum Task {
+    /// Check the application, xtask and RP2040 fixture lockfiles with cargo-audit.
+    Audit,
     /// Build the Termshare workspace.
     Build(Profile),
     /// Test the workspace and xtask, including releases to a temporary Git remote.
@@ -125,6 +128,7 @@ fn main() -> Result<()> {
     let task = Task::parse();
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     match task {
+        Task::Audit => audit::check(run),
         Task::Build(profile) => profile.run("build", &["--workspace"]),
         Task::Test(profile) => {
             profile.run("test", &["--workspace"])?;

@@ -198,6 +198,7 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 
 | Task | What it does |
 |---|---|
+| `cargo xtask audit` | Check all three lockfiles against RustSec. See [Audit dependencies](#audit-dependencies) for setup. |
 | `cargo xtask build [--release]` | Build the workspace, including both executables. The default profile is debug. |
 | `cargo xtask test [--release]` | Test the application and xtask. Release tests use disposable Git repositories and a local-only remote. |
 | `cargo xtask set-version X.Y.Z` | Update the workspace version and [changelog](CHANGELOG.md). **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
@@ -209,6 +210,29 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 
 Archives and checksums go in `target/dist`. A package is a candidate until the [manual gates](docs/hardware-checklist.md) for the intended configuration have passed.
 
+### Audit dependencies
+
+Install [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit)
+once with stable Rust. Keep Cargo's binary directory on `PATH`. From the
+repository root, run
+
+```sh
+cargo install cargo-audit --locked --version 0.23.0 --no-default-features
+cargo xtask audit
+```
+
+The audit checks `Cargo.lock`, `xtask/Cargo.lock` and
+`hardware/rp2040-zero/Cargo.lock`. It needs network access to refresh the
+[RustSec advisory database](https://rustsec.org/) on GitHub and the crates.io
+index, plus a writable Cargo cache. After the first successful scan it reuses
+the local database for the remaining lockfiles. No board or embedded Rust
+target is required.
+
+Review warnings such as unmaintained crates. Under the default policy these
+remain advisory. A vulnerability or a failed scan makes the command fail.
+The tag workflow runs this check once on Linux before publication. Local
+builds, `package` and `check-release` can run independently of the audit.
+
 ### Release a version
 
 To write release notes, add them under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md)
@@ -217,7 +241,7 @@ If the section is empty, the command lists non-merge commit subjects since the
 highest version tag reachable from `HEAD`. With no such tag it uses the full history.
 
 Run `cargo xtask set-version` on a clean `main` branch with its upstream
-configured. Fetch the latest tags and run `cargo xtask test` first. The version must
+configured. Fetch the latest tags and run `cargo xtask audit` and `cargo xtask test` first. The version must
 be three decimal numbers without leading zeros, greater than every local release tag.
 Both `0.1.0` and `v0.1.0` count. Pass the new version without the `v` prefix.
 
@@ -235,7 +259,7 @@ If a push fails, the release commit and tag stay local. Resolve the Git error an
 retry the two push commands without running `set-version` again.
 
 Pushing a new `vX.Y.Z` or `X.Y.Z` tag starts the [Release workflow](.github/workflows/release.yml).
-The Windows, Linux and RP2040-Zero checks must pass. The workflow also runs
+The dependency audit and the Windows, Linux and RP2040-Zero checks must pass. The workflow also runs
 the macOS build and includes its tarball when available. If that build fails,
 the workflow still creates a [GitHub Release](https://github.com/slyshykO/termshare/releases)
 with the Windows ZIP and Linux tarball. It verifies each archive's name and
