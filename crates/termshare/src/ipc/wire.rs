@@ -6,15 +6,24 @@ use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use termshare_core::{Error, ids::Offset, matcher::MAX_LITERAL};
+use termshare_core::{
+    Error,
+    ids::Offset,
+    matcher::{self, MAX_LITERAL},
+    transcript::MAX_LIMIT,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
-use crate::mcp::types::{KeyArgs, ListArgs, ReadArgs, ScreenArgs, TextArgs, WaitArgs};
+use crate::mcp::types::{
+    KeyArgs, ListArgs, ReadArgs, ScreenArgs, SendAndWaitArgs, TextArgs, WaitAnyArgs, WaitArgs,
+    WaitIdleArgs,
+};
 
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
+pub const AGENT_TIMEOUT: Duration = Duration::from_secs(40);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type Connection<S> = Framed<S, LengthDelimitedCodec>;
@@ -109,30 +118,83 @@ pub enum Agent {
     ReadOutput(ReadArgs),
     ReadScreen(ScreenArgs),
     WaitFor(WaitArgs),
+    WaitForAny(WaitAnyArgs),
+    WaitForIdle(WaitIdleArgs),
+    SendAndWait(SendAndWaitArgs),
     SendInput(TextArgs),
     SendKey(KeyArgs),
 }
 
 impl Agent {
     pub fn is_write(&self) -> bool {
-        matches!(self, Self::SendInput(_) | Self::SendKey(_))
+        matches!(
+            self,
+            Self::SendInput(_) | Self::SendKey(_) | Self::SendAndWait(_)
+        )
+    }
+
+    pub fn is_wait(&self) -> bool {
+        matches!(
+            self,
+            Self::WaitFor(_) | Self::WaitForAny(_) | Self::WaitForIdle(_) | Self::SendAndWait(_)
+        )
+    }
+
+    pub fn needs_extended_waits(&self) -> bool {
+        self.is_wait() && !matches!(self, Self::WaitFor(_))
     }
 
     /// Bound variable-sized arguments before queueing calls on either side.
     /// The session core independently enforces limits and authorization.
     pub fn validate(&self) -> Result<(), Error> {
         let valid_id = |s: &str| uuid::Uuid::try_parse(s).is_ok_and(|id| id.to_string() == s);
+        let text = |body: &str, ending: &[u8], lease: &str| {
+            if body.is_empty()
+                || body.len() + ending.len() > 4096
+                || body.chars().any(char::is_control)
+            {
+                return Err(Error::InvalidInput);
+            }
+            if !valid_id(lease) {
+                return Err(Error::LeaseExpired);
+            }
+            Ok(())
+        };
+        let timeout = |ms| {
+            if Duration::from_millis(ms) > matcher::MAX_TIMEOUT {
+                Err(Error::InvalidTimeout)
+            } else {
+                Ok(())
+            }
+        };
         let session_id = match self {
             Self::SendInput(args) => {
-                if args.text.is_empty()
-                    || args.text.len() + args.ending.bytes().len() > 4096
-                    || args.text.chars().any(char::is_control)
-                {
-                    return Err(Error::InvalidInput);
+                text(&args.text, args.ending.bytes(), &args.lease_id)?;
+                &args.session_id
+            }
+            Self::SendAndWait(args) => {
+                text(&args.text, args.ending.bytes(), &args.lease_id)?;
+                timeout(args.timeout_ms)?;
+                if !(4..=MAX_LIMIT).contains(&args.max_bytes) {
+                    return Err(Error::InvalidLimit);
                 }
-                if !valid_id(&args.lease_id) {
-                    return Err(Error::LeaseExpired);
+                match (&args.literals, args.idle_ms) {
+                    (Some(literals), None) => matcher::validate_literals(literals)?,
+                    (None, Some(ms)) => matcher::validate_idle(Duration::from_millis(ms))?,
+                    _ => return Err(Error::InvalidCondition),
                 }
+                &args.session_id
+            }
+            Self::WaitForAny(args) => {
+                args.cursor.parse::<Offset>()?;
+                timeout(args.timeout_ms)?;
+                matcher::validate_literals(&args.literals)?;
+                &args.session_id
+            }
+            Self::WaitForIdle(args) => {
+                args.cursor.parse::<Offset>()?;
+                timeout(args.timeout_ms)?;
+                matcher::validate_idle(Duration::from_millis(args.idle_ms))?;
                 &args.session_id
             }
             Self::SendKey(args) => {

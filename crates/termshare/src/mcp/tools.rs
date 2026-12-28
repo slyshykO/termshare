@@ -103,4 +103,34 @@ impl Bridge {
     ) -> CallToolResult {
         self.call(Agent::SendKey(args), ctx).await
     }
+
+    #[tool(annotations(read_only_hint = true), output_schema = output_schema::<Observation>())]
+    /// Wait for the first completed literal among 1–8 alternatives. The zero-based matched_index breaks ties in input order. Resume at next.
+    async fn wait_for_any(
+        &self,
+        Parameters(args): Parameters<WaitAnyArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.call(Agent::WaitForAny(args), ctx).await
+    }
+
+    #[tool(annotations(read_only_hint = true), output_schema = output_schema::<Observation>())]
+    /// Wait for idle_ms of quiet projected output from registration or the latest output. Silence does not prove completion. Keep the original cursor to read the output.
+    async fn wait_for_idle(
+        &self,
+        Parameters(args): Parameters<WaitIdleArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.call(Agent::WaitForIdle(args), ctx).await
+    }
+
+    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true), output_schema = output_schema::<SendAndWaitResult>())]
+    /// Send one leased text action with explicit ending, then wait for either literals or idle_ms. Use list_sessions for lease_id and next_seq. A timeout can follow a successful write. Continue reading at output.next without resending.
+    async fn send_and_wait(
+        &self,
+        Parameters(args): Parameters<SendAndWaitArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.call(Agent::SendAndWait(args), ctx).await
+    }
 }

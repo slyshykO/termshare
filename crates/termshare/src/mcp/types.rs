@@ -56,6 +56,46 @@ pub struct WaitArgs {
     pub timeout_ms: u64,
 }
 
+// An omitted condition is fine, but a supplied null is not a valid alternative.
+fn condition<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+fn literals(_: &mut SchemaGenerator) -> Schema {
+    schemars::json_schema!({"type":"array","minItems":1,"maxItems":8,
+        "items":{"type":"string","minLength":1,"maxLength":512}})
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitAnyArgs {
+    #[schemars(schema_with = "id")]
+    pub session_id: String,
+    #[schemars(schema_with = "offset")]
+    pub cursor: String,
+    #[schemars(schema_with = "literals")]
+    pub literals: Vec<String>,
+    #[schemars(range(min = 0, max = 30000))]
+    #[serde(default = "wait_ms")]
+    pub timeout_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitIdleArgs {
+    #[schemars(schema_with = "id")]
+    pub session_id: String,
+    #[schemars(schema_with = "offset")]
+    pub cursor: String,
+    #[schemars(range(min = 1, max = 30000))]
+    pub idle_ms: u64,
+    #[schemars(range(min = 0, max = 30000))]
+    #[serde(default = "wait_ms")]
+    pub timeout_ms: u64,
+}
+
 fn wait_ms() -> u64 {
     termshare_core::matcher::DEFAULT_TIMEOUT.as_millis() as u64
 }
@@ -112,6 +152,44 @@ pub struct TextArgs {
     pub text: String,
     #[serde(default)]
     pub ending: Ending,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [{"required": ["literals"]}, {"required": ["idle_ms"]}]))]
+pub struct SendAndWaitArgs {
+    #[schemars(schema_with = "id")]
+    pub session_id: String,
+    #[schemars(schema_with = "id")]
+    pub lease_id: String,
+    #[schemars(range(min = 1, max = 4294967295u32))]
+    pub seq: u32,
+    #[schemars(
+        length(min = 1, max = 4096),
+        regex(pattern = r"^[^\x00-\x1F\x7F-\x9F]+$")
+    )]
+    pub text: String,
+    pub ending: Ending,
+    #[serde(
+        default,
+        deserialize_with = "condition",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "literals")]
+    pub literals: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "condition",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "u64", range(min = 1, max = 30000))]
+    pub idle_ms: Option<u64>,
+    #[schemars(range(min = 0, max = 30000))]
+    #[serde(default = "wait_ms")]
+    pub timeout_ms: u64,
+    #[schemars(range(min = 4, max = 16384))]
+    #[serde(default = "page_size")]
+    pub max_bytes: usize,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -234,6 +312,27 @@ pub struct Wait {
     #[schemars(schema_with = "offset")]
     pub next: String,
     pub incomplete: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    #[schemars(extend("enum" = ["matched", "idle", "timeout", "gap", "eof"]))]
+    pub status: &'static str,
+    #[schemars(schema_with = "offset")]
+    pub next: String,
+    pub incomplete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "usize", default, range(min = 0, max = 7))]
+    pub matched_index: Option<usize>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendAndWaitResult {
+    pub receipt: Receipt,
+    pub wait: Observation,
+    pub output: Page,
 }
 
 pub fn output_schema<T: JsonSchema>() -> Arc<JsonObject> {

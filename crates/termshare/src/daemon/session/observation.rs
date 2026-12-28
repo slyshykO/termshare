@@ -1,15 +1,16 @@
 //! Grant checks share the same lock as publication of transcript and grid updates.
 use super::Handle;
 use crate::{
-    ipc::wire::GrantInfo,
-    mcp::types::{Lease, Page, ReadArgs, Screen, Session, Wait, WaitArgs},
+    ipc::wire::{Agent, GrantInfo},
+    mcp::types::{Lease, Observation, Page, ReadArgs, Screen, SendAndWaitArgs, Session, TextArgs},
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
 use termshare_core::{
     Error,
     ids::BridgeId,
-    matcher::{WaitPoll, WaitStatus},
-    policy::{Grant, ShareOptions},
+    matcher::{Wait, WaitPoll, WaitStatus},
+    policy::{Grant, Receipt, ShareOptions},
 };
 
 impl Handle {
@@ -115,19 +116,42 @@ impl Handle {
         })
     }
 
-    pub async fn wait_for(&self, grant: Grant, args: WaitArgs) -> Result<Wait, Error> {
+    pub async fn send_and_wait(
+        self: &Arc<Self>,
+        grant: Grant,
+        args: SendAndWaitArgs,
+    ) -> Result<(Receipt, Observation), Error> {
+        // Validation and admission precede this single dispatch. Reuse the
+        // text writer so retries share the same receipt across both tools.
+        let input = Agent::SendInput(TextArgs {
+            session_id: args.session_id,
+            lease_id: args.lease_id,
+            seq: args.seq,
+            text: args.text,
+            ending: args.ending,
+        });
+        let receipt = self.write(grant, input).await?;
+        let timeout = Duration::from_millis(args.timeout_ms);
+        let wait = self
+            .observe(|core| match (args.literals, args.idle_ms) {
+                (Some(literals), None) => {
+                    core.wait_for_any(grant, receipt.before, &literals, timeout)
+                }
+                (None, Some(ms)) => {
+                    core.wait_for_idle(grant, receipt.before, Duration::from_millis(ms), timeout)
+                }
+                _ => unreachable!("validated wait condition"),
+            })
+            .await?;
+        Ok((receipt, wait))
+    }
+
+    pub async fn observe(
+        &self,
+        register: impl FnOnce(&termshare_core::Session) -> Result<Wait, Error>,
+    ) -> Result<Observation, Error> {
         let mut changes = self.revision.subscribe();
-        let cursor = args.cursor.parse()?;
-        let mut search = {
-            let data = self.current();
-            data.core.wait_for(
-                grant,
-                cursor,
-                &args.literal,
-                Duration::from_millis(args.timeout_ms),
-            )?
-        };
-        let deadline = (self.start + search.deadline()).into();
+        let mut search = register(&self.current().core)?;
         loop {
             changes.borrow_and_update();
             let poll = {
@@ -136,9 +160,11 @@ impl Handle {
             };
             match poll {
                 WaitPoll::Ready(result) => {
-                    return Ok(Wait {
+                    return Ok(Observation {
+                        matched_index: search.matched_index(),
                         status: match result.status {
                             WaitStatus::Matched => "matched",
+                            WaitStatus::Idle => "idle",
                             WaitStatus::Timeout => "timeout",
                             WaitStatus::Gap => "gap",
                             WaitStatus::Eof => "eof",
@@ -150,7 +176,7 @@ impl Handle {
                 WaitPoll::More => tokio::task::yield_now().await,
                 WaitPoll::Pending => tokio::select! {
                     _ = changes.changed() => {},
-                    _ = tokio::time::sleep_until(deadline) => {},
+                    _ = tokio::time::sleep_until((self.start + search.deadline()).into()) => {},
                 },
             }
         }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     daemon::supervisor::{Output, Workers},
-    mcp::types::{Ending, TextArgs},
+    mcp::types::{Ending, SendAndWaitArgs, TextArgs},
 };
 use termshare_core::policy::ShareOptions;
 use tokio::sync::mpsc;
@@ -50,6 +50,23 @@ impl Fixture {
             text: "abc".into(),
             ending: Ending::Crlf,
         })
+    }
+
+    fn combined_request(&self) -> SendAndWaitArgs {
+        let Agent::SendInput(input) = self.request() else {
+            unreachable!()
+        };
+        SendAndWaitArgs {
+            session_id: input.session_id,
+            lease_id: input.lease_id,
+            seq: input.seq,
+            text: input.text,
+            ending: input.ending,
+            literals: Some(vec!["missing".into()]),
+            idle_ms: None,
+            timeout_ms: 30000,
+            max_bytes: 4096,
+        }
     }
 
     fn send(&self) -> tokio::task::JoinHandle<Result<Receipt, Error>> {
@@ -203,4 +220,41 @@ fn all_named_keys_encode_in_the_current_grid_mode() {
         assert_eq!(named_key(key).encode(false).unwrap(), [27, b'[', byte]);
         assert_eq!(named_key(key).encode(true).unwrap(), [27, b'O', byte]);
     }
+}
+
+#[tokio::test]
+async fn combined_call_cancellation_withdraws_queued_input_and_preserves_completed_receipt() {
+    let mut f = Fixture::new();
+    let mut bytes = Vec::new();
+    let mut queued = Box::pin(f.session.send_and_wait(f.grant, f.combined_request()));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    drop(queued);
+    f.writes.try_recv().unwrap().dispatch(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+
+    let mut waiting = Box::pin(f.session.send_and_wait(f.grant, f.combined_request()));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    f.writes.try_recv().unwrap().dispatch(&mut bytes).unwrap();
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(waiting);
+    assert_eq!(bytes, b"abc\r\n");
+    assert!(!f.session.info().input.uncertain);
+    let receipt = f.session.write(f.grant, f.request()).await.unwrap();
+    assert_eq!(receipt.seq, 1);
+    assert!(f.writes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn combined_call_cannot_hide_a_partial_write_behind_a_wait() {
+    let mut f = Fixture::new();
+    let mut pending = Box::pin(f.session.send_and_wait(f.grant, f.combined_request()));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let mut writer = ShortWriter {
+        bytes: vec![],
+        interrupt: || Err(io::ErrorKind::BrokenPipe.into()),
+    };
+    f.writes.try_recv().unwrap().dispatch(&mut writer).unwrap();
+    assert_eq!(writer.bytes, b"a");
+    assert!(matches!(pending.await, Err(Error::OutcomeUnknown)));
+    assert!(f.session.info().input.uncertain);
 }

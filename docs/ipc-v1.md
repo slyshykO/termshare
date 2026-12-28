@@ -13,7 +13,11 @@ Both endpoint records carry a numeric `protocol` field. An absent field means th
 
 ## Agent connection
 
-An agent sends its display label with `hello` and receives a fresh `bridge_id`. The daemon binds this UUID to the connection. In addition to `ping` it accepts [four observation and two leased input operations](mcp-v1.md) and `cancel {request_id}` for this connection only. Use full session UUIDs. Requests can complete out of order. Match replies to the request ID. Each bridge can have 16 in-flight calls, including up to four waits. Excess work returns `busy`. A full reply queue or stalled write disconnects the bridge.
+An agent sends its display label with `hello` and receives a fresh `bridge_id`. The daemon binds this UUID to the connection. In addition to `ping` it accepts [six observation and three leased input operations](mcp-v1.md) and `cancel {request_id}` for this connection only. Use full session UUIDs. Requests can complete out of order. Match replies to the request ID. Each bridge can have 16 in-flight calls, including up to four waits. Excess work returns `busy`. A full reply queue or stalled write disconnects the bridge.
+
+The agent hello reply advertises `"extended_waits":true`. If the flag is missing or false, the bridge returns `unsupported_operation` locally for `wait_for_any`, `wait_for_idle` and `send_and_wait`. It never translates a combined call into a separate write. The original six operations remain available.
+
+All four wait operations share the same four slots. A combined request reserves one call and one wait slot before writing. It validates both phases, uses the original read grant for the entire request and builds the first output page at reply time. The bridge allows 40 seconds for a call, including up to three seconds for the PTY write and 30 seconds for observation.
 
 The owner checks `agents` and sends `share {session_id, bridge_id, history, screen}` or `revoke {session_id, bridge_id}`. Replacing a grant invalidates the previous generation. The daemon wakes affected waits and checks the grant again before dispatching results. Connection loss removes every grant for that bridge. Bytes already sent cannot be recalled.
 
@@ -21,7 +25,7 @@ The owner checks `agents` and sends `share {session_id, bridge_id, history, scre
 
 The owner sends `give {session_id, bridge_id, ttl_ms, allow_detached}` for a live grant. The daemon requires a running session and a controlling attachment unless detached input is explicitly allowed. `take {session_id}` returns control to the human. An input grant never comes from an agent operation.
 
-The agent sends `send_input` or `send_key` with its session UUID, lease UUID and sequence. A single blocking writer checks the live grant, lease, time and sequence immediately before dispatch. It writes one entire action, including its ending, outside the session lock. The latest action and receipt live in memory only for that lease. A partial failure or loss of the request during dispatch freezes agent writes until the owner inspects the session and uses `take`. Check [the tool contract](mcp-v1.md#controlled-input) for the exact retry rules.
+The agent sends `send_input`, `send_key` or `send_and_wait` with its session UUID, lease UUID and sequence. A single blocking writer checks the live grant, lease, time and sequence immediately before dispatch. It writes one entire action, including its ending, outside the session lock. The latest action and receipt live in memory only for that lease. A partial failure or loss of the request during dispatch freezes agent writes until the owner inspects the session and uses `take`. Check [the tool contract](mcp-v1.md#controlled-input) for the exact retry rules.
 
 ## Interactive connection
 

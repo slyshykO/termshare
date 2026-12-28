@@ -6,5 +6,5 @@ tool_timeout_sec = 45
 
 # For WSL2 and a Windows daemon, replace command above with the full
 # mounted path to the same Windows binary, e.g. "/mnt/c/Tools/termshare.exe".
-# To hide the two input tools, uncomment the following line.
-# enabled_tools = ["list_sessions", "read_output", "read_screen", "wait_for"]
+# To hide the three input tools, uncomment the following line.
+# enabled_tools = ["list_sessions", "read_output", "read_screen", "wait_for", "wait_for_any", "wait_for_idle"]

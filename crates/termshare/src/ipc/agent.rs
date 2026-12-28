@@ -1,6 +1,6 @@
 //! Multiplex tool calls over one authenticated agent connection. A failed
 //! connection drops every outstanding reply. Only a new call can reconnect.
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use anyhow::{Result, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -40,10 +40,10 @@ impl Client {
         if let Some(tx) = current.as_ref().filter(|tx| !tx.is_closed()) {
             return Ok(tx.clone());
         }
-        let io = timeout(HELLO_TIMEOUT, connect_agent(&self.label)).await??;
+        let (io, extended_waits) = timeout(HELLO_TIMEOUT, connect_agent(&self.label)).await??;
         let (tx, rx) = mpsc::channel(MAX_CALLS);
         tokio::spawn(async move {
-            let _ = run(io, rx).await;
+            let _ = run(io, rx, extended_waits).await;
         });
         *current = Some(tx.clone());
         Ok(tx)
@@ -70,7 +70,7 @@ impl Client {
             Err(mpsc::error::TrySendError::Full(_)) => return Outcome::busy(),
             Err(mpsc::error::TrySendError::Closed(_)) => return unavailable(),
         }
-        match timeout(Duration::from_secs(40), result).await {
+        match timeout(AGENT_TIMEOUT, result).await {
             Ok(Ok(reply)) => reply,
             _ if writing => termshare_core::Error::OutcomeUnknown.into(),
             _ => unavailable(),
@@ -78,7 +78,7 @@ impl Client {
     }
 }
 
-async fn connect_agent(label: &str) -> Result<Connection<platform::Client>> {
+async fn connect_agent(label: &str) -> Result<(Connection<platform::Client>, bool)> {
     let dir = runtime_dir()?;
     let record = read_record(&dir, Endpoint::Agent)?;
     let mut io = connect(platform::open(&dir, &record, Endpoint::Agent).await?);
@@ -98,16 +98,18 @@ async fn connect_agent(label: &str) -> Result<Connection<platform::Client>> {
     ensure!(
         reply.v == VERSION
             && reply.id == "hello"
-            && matches!(reply.result, Outcome::Ok(v) if v["bridge_id"].is_string()),
+            && matches!(&reply.result, Outcome::Ok(v) if v["bridge_id"].is_string()),
         "unexpected agent greeting"
     );
     io.codec_mut().set_max_frame_length(MAX_FRAME);
-    Ok(io)
+    let extended_waits = matches!(reply.result, Outcome::Ok(v) if v["extended_waits"] == true);
+    Ok((io, extended_waits))
 }
 
 async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut io: Connection<S>,
     mut calls: mpsc::Receiver<Call>,
+    extended_waits: bool,
 ) -> Result<()> {
     let mut next = 0u64;
     let mut pending = HashMap::<String, oneshot::Sender<Outcome>>::new();
@@ -132,6 +134,13 @@ async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             call = calls.recv() => {
                 let Some(Call {operation,cancel,reply}) = call else {return Ok(())};
                 if cancel.is_cancelled() { continue; }
+                if !extended_waits && operation.needs_extended_waits() {
+                    let _ = reply.send(Outcome::Error {
+                        code: "unsupported_operation".into(),
+                        message: "Upgrade the daemon for extended waits. No input was sent.".into(),
+                    });
+                    continue;
+                }
                 if pending.len() >= MAX_CALLS {
                     let _ = reply.send(Outcome::busy());
                     continue;
@@ -164,7 +173,7 @@ async fn disconnect_fails_inflight_calls_without_replaying() {
         label: "test".into(),
         connection: Mutex::new(Some(tx)),
     };
-    let task = tokio::spawn(run(connect(stream), rx));
+    let task = tokio::spawn(run(connect(stream), rx, true));
     let mut io = connect(server);
     let calls = async {
         use crate::mcp::types::{KeyArgs, NamedKey};
@@ -184,10 +193,36 @@ async fn disconnect_fails_inflight_calls_without_replaying() {
         assert_ne!(a.id, b.id);
         drop(io);
     };
-    timeout(Duration::from_secs(2), async {
+    timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(calls, daemon);
     })
     .await
     .unwrap();
     assert!(task.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn older_daemon_never_receives_a_combined_write_or_fallback() {
+    let (stream, server) = tokio::io::duplex(4096);
+    let (tx, rx) = mpsc::channel(MAX_CALLS);
+    let client = Client {
+        label: "test".into(),
+        connection: Mutex::new(Some(tx)),
+    };
+    let task = tokio::spawn(run(connect(stream), rx, false));
+    let args = serde_json::from_value(serde_json::json!({
+        "session_id":uuid::Uuid::new_v4().to_string(),
+        "lease_id":uuid::Uuid::new_v4().to_string(),
+        "seq":1,"text":"dhcp","ending":"cr","idle_ms":1
+    }))
+    .unwrap();
+    let reply = client.call(Agent::SendAndWait(args)).await;
+    assert!(matches!(reply, Outcome::Error {code, ..} if code == "unsupported_operation"));
+    drop(client);
+    task.await.unwrap().unwrap();
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let mut server = server;
+    server.read_to_end(&mut bytes).await.unwrap();
+    assert!(bytes.is_empty());
 }

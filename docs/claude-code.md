@@ -26,7 +26,7 @@ Ask Claude Code to identify its connection.
 An empty session list is normal before you grant access. In another terminal, run
 
 ```sh
-termshare agents
+termshare doctor uart
 ```
 
 Match the ID Claude returned with the one shown by Termshare. Several connections

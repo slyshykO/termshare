@@ -3,12 +3,17 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
 use anyhow::{Result, ensure};
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use serde_json::json;
-use termshare_core::{Error, ids::BridgeId, policy::Grant};
+use termshare_core::{
+    Error,
+    ids::BridgeId,
+    policy::{Grant, Receipt},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Mutex as AsyncMutex, mpsc},
@@ -19,7 +24,7 @@ use tokio_util::{bytes::Bytes, sync::CancellationToken};
 use super::{Registry, respond, session::Handle};
 use crate::{
     ipc::wire::*,
-    mcp::types::{ListData, ReadArgs, Wait},
+    mcp::types::{ListData, Observation, ReadArgs, SendAndWaitResult},
 };
 
 struct Pending {
@@ -33,14 +38,19 @@ struct Pending {
 enum Work {
     Reply(Outcome),
     List,
-    Scoped(Weak<Handle>, Grant, Query),
+    Scoped(Weak<Handle>, Grant, Result<Query, Error>),
 }
 
 enum Query {
     Read(ReadArgs),
     Screen,
-    Wait(Result<Wait, Error>),
-    Write(Result<termshare_core::policy::Receipt, Error>),
+    Wait(Observation),
+    Write(Receipt),
+    Combined {
+        receipt: Receipt,
+        wait: Observation,
+        max_bytes: usize,
+    },
 }
 
 async fn prepare(
@@ -55,6 +65,9 @@ async fn prepare(
         Agent::ReadOutput(args) => &args.session_id,
         Agent::ReadScreen(args) => &args.session_id,
         Agent::WaitFor(args) => &args.session_id,
+        Agent::WaitForAny(args) => &args.session_id,
+        Agent::WaitForIdle(args) => &args.session_id,
+        Agent::SendAndWait(args) => &args.session_id,
         Agent::SendInput(args) => &args.session_id,
         Agent::SendKey(args) => &args.session_id,
         Agent::Cancel { .. } => unreachable!(),
@@ -66,16 +79,71 @@ async fn prepare(
         .by_id(session_id)
         .map_err(|_| Error::NotFound)?;
     let grant = session.grant(bridge)?;
-    let query = match operation {
+    let query = prepare_query(&session, grant, operation).await;
+    Ok(Work::Scoped(Arc::downgrade(&session), grant, query))
+}
+
+async fn prepare_query(
+    session: &Arc<Handle>,
+    grant: Grant,
+    operation: Agent,
+) -> Result<Query, Error> {
+    Ok(match operation {
         Agent::ReadOutput(args) => Query::Read(args),
         Agent::ReadScreen(_) => Query::Screen,
-        Agent::WaitFor(args) => Query::Wait(session.wait_for(grant, args).await),
+        Agent::WaitFor(args) => {
+            let mut result = session
+                .observe(|core| {
+                    core.wait_for(
+                        grant,
+                        args.cursor.parse()?,
+                        &args.literal,
+                        Duration::from_millis(args.timeout_ms),
+                    )
+                })
+                .await?;
+            // The original wait_for schema has no index.
+            result.matched_index = None;
+            Query::Wait(result)
+        }
+        Agent::WaitForAny(args) => Query::Wait(
+            session
+                .observe(|core| {
+                    core.wait_for_any(
+                        grant,
+                        args.cursor.parse()?,
+                        &args.literals,
+                        Duration::from_millis(args.timeout_ms),
+                    )
+                })
+                .await?,
+        ),
+        Agent::WaitForIdle(args) => Query::Wait(
+            session
+                .observe(|core| {
+                    core.wait_for_idle(
+                        grant,
+                        args.cursor.parse()?,
+                        Duration::from_millis(args.idle_ms),
+                        Duration::from_millis(args.timeout_ms),
+                    )
+                })
+                .await?,
+        ),
+        Agent::SendAndWait(args) => {
+            let max_bytes = args.max_bytes;
+            let (receipt, wait) = session.send_and_wait(grant, args).await?;
+            Query::Combined {
+                receipt,
+                wait,
+                max_bytes,
+            }
+        }
         Agent::SendInput(_) | Agent::SendKey(_) => {
-            Query::Write(session.write(grant, operation).await)
+            Query::Write(session.write(grant, operation).await?)
         }
         _ => unreachable!(),
-    };
-    Ok(Work::Scoped(Arc::downgrade(&session), grant, query))
+    })
 }
 
 fn encode(id: &str, result: Outcome) -> Result<Bytes> {
@@ -114,14 +182,31 @@ impl Work {
                 let Some(session) = weak.upgrade() else {
                     return encode(id, Error::NotFound.into());
                 };
-                let result = match query {
+                let result = query.and_then(|query| match query {
                     Query::Read(args) => session.read(grant, args).map(|page| json!(page)),
                     Query::Screen => session.screen(grant).map(|screen| json!(screen)),
-                    Query::Wait(result) => result.map(|wait| json!(wait)),
-                    Query::Write(result) => {
-                        result.map(|receipt| json!(crate::mcp::types::Receipt::from(receipt)))
+                    Query::Wait(wait) => Ok(json!(wait)),
+                    Query::Write(receipt) => Ok(json!(crate::mcp::types::Receipt::from(receipt))),
+                    Query::Combined {
+                        receipt,
+                        wait,
+                        max_bytes,
+                    } => {
+                        // Materialize only when ready to send, under the original read grant.
+                        let read = ReadArgs {
+                            session_id: session.id.clone(),
+                            cursor: receipt.before.to_string(),
+                            max_bytes,
+                        };
+                        session.read(grant, read).map(|output| {
+                            json!(SendAndWaitResult {
+                                receipt: receipt.into(),
+                                wait,
+                                output
+                            })
+                        })
                     }
-                };
+                });
                 let bytes = encode(id, result.map(Outcome::Ok).unwrap_or_else(Outcome::from))?;
                 // Check after potentially expensive grid rendering and JSON encoding.
                 // No lock is held during the actual IPC write.
@@ -143,7 +228,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     respond(
         &mut io,
         hello,
-        Ok(json!({"bridge_id":bridge.0.to_string(),"max_frame":MAX_FRAME})),
+        Ok(json!({"bridge_id":bridge.0.to_string(),"max_frame":MAX_FRAME, "extended_waits":true})),
     )
     .await?;
     io.codec_mut().set_max_frame_length(MAX_FRAME);
@@ -170,7 +255,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             let mut active = pending.lock().unwrap();
             ensure!(!active.contains_key(&id), "duplicate request ID");
             let writing = operation.is_write();
-            let waiting = matches!(operation, Agent::WaitFor(_));
+            let waiting = operation.is_wait();
             let work = if let Agent::Cancel { request_id } = operation {
                 if let Some(call) = active.get(&request_id) {
                     call.cancel.cancel();
@@ -238,7 +323,7 @@ fn cancelled() -> Outcome {
 
 #[tokio::test]
 async fn queued_replies_cannot_cross_grant_generations() -> Result<()> {
-    use crate::mcp::types::{ScreenArgs, WaitArgs};
+    use crate::mcp::types::{ScreenArgs, WaitAnyArgs, WaitArgs, WaitIdleArgs};
     use termshare_core::policy::ShareOptions;
 
     // Let this test binary print its test list into a real PTY and exit.
@@ -273,6 +358,18 @@ async fn queued_replies_cannot_cross_grant_generations() -> Result<()> {
             session_id: session.id.clone(),
             cursor: "0".into(),
             literal: "queued_replies".into(),
+            timeout_ms: 0,
+        }),
+        Agent::WaitForAny(WaitAnyArgs {
+            session_id: session.id.clone(),
+            cursor: "0".into(),
+            literals: vec!["queued_replies".into()],
+            timeout_ms: 0,
+        }),
+        Agent::WaitForIdle(WaitIdleArgs {
+            session_id: session.id.clone(),
+            cursor: "0".into(),
+            idle_ms: 1,
             timeout_ms: 0,
         }),
     ];

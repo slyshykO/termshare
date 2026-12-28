@@ -115,6 +115,7 @@ pub(super) async fn execute(command: Command) -> Result<()> {
                 .await?
         }
         Command::Mcp { label } => crate::mcp::serve(label).await?,
+        Command::Doctor { session, json } => super::doctor::run(session, json).await?,
         Command::Agents { json } => {
             let bridges: Vec<BridgeInfo> = Client::connect().await?.call(Owner::Agents {}).await?;
             if json {

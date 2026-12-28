@@ -186,3 +186,161 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn alternatives_finish_in_byte_order_then_input_order_across_pages() {
+    let (mut session, grant) = running(DEFAULT_LIMIT * 2);
+    session.append(&"a".repeat(DEFAULT_LIMIT - 1)).unwrap();
+    session.append("€#more").unwrap();
+    let mut any = session
+        .wait_for_any(grant, Offset(0), &["more", "€#", "a€#"], Duration::ZERO)
+        .unwrap();
+    let mut one = session
+        .wait_for_any(grant, Offset(0), &["a€#"], Duration::ZERO)
+        .unwrap();
+    let mut original = session
+        .wait_for(grant, Offset(0), "a€#", Duration::ZERO)
+        .unwrap();
+    for expected in [
+        WaitPoll::More,
+        ready(WaitStatus::Matched, DEFAULT_LIMIT as u64 + 3),
+    ] {
+        for wait in [&mut any, &mut one, &mut original] {
+            assert_eq!(wait.poll(&session), Ok(expected));
+        }
+    }
+    assert_eq!(any.matched_index(), Some(1));
+    assert_eq!(one.matched_index(), Some(0));
+}
+
+#[test]
+fn alternative_timeout_preserves_earliest_restart_and_respects_eof() {
+    let (mut session, grant) = running(32);
+    let choices = ["a!", "aba#", "ba?"];
+    session.append("zzababa").unwrap();
+    let mut any = session
+        .wait_for_any(grant, Offset(0), &choices, Duration::ZERO)
+        .unwrap();
+    assert_eq!(any.poll(&session), Ok(ready(WaitStatus::Timeout, 4)));
+    assert_eq!(any.matched_index(), None);
+    session.append("#").unwrap();
+    session.transition(Event::OutputEof).unwrap();
+    let mut resumed = session
+        .wait_for_any(grant, Offset(4), &choices, DEFAULT_TIMEOUT)
+        .unwrap();
+    assert_eq!(resumed.poll(&session), Ok(ready(WaitStatus::Matched, 8)));
+    assert_eq!(resumed.matched_index(), Some(1));
+    let mut last = session
+        .wait_for_any(grant, Offset(8), &choices, DEFAULT_TIMEOUT)
+        .unwrap();
+    assert_eq!(last.poll(&session), Ok(ready(WaitStatus::Eof, 8)));
+}
+
+#[test]
+fn gaps_and_replaced_grants_invalidate_both_wait_modes() {
+    let (mut session, grant) = running(4);
+    let mut any = session
+        .wait_for_any(grant, Offset(0), &["abc", "bc"], DEFAULT_TIMEOUT)
+        .unwrap();
+    let mut idle = session
+        .wait_for_idle(grant, Offset(0), DEFAULT_TIMEOUT, MAX_TIMEOUT)
+        .unwrap();
+    session.append("ab").unwrap();
+    for wait in [&mut any, &mut idle] {
+        assert_eq!(wait.poll(&session), Ok(WaitPoll::Pending));
+    }
+    session.append("Xc---").unwrap();
+    for wait in [&mut any, &mut idle] {
+        assert_eq!(wait.poll(&session), Ok(ready(WaitStatus::Gap, 3)));
+    }
+    session.share(grant.bridge(), Default::default()).unwrap();
+    for wait in [&mut any, &mut idle] {
+        assert_eq!(wait.poll(&session), Err(Error::NotFound));
+    }
+}
+
+#[test]
+fn quiet_period_starts_at_registration_and_wins_a_deadline_tie() {
+    let (mut session, grant) = running(16);
+    let sec = Duration::from_secs;
+    session.append("old").unwrap();
+    session.advance_to(sec(20)).unwrap();
+    let grant = session.share(grant.bridge(), Default::default()).unwrap();
+    let mut idle = session
+        .wait_for_idle(grant, Offset(3), sec(2), sec(2))
+        .unwrap();
+    assert_eq!(idle.deadline(), sec(22));
+    session.advance_to(sec(21)).unwrap();
+    session.append("").unwrap();
+    assert_eq!(idle.poll(&session), Ok(WaitPoll::Pending));
+    session.advance_to(sec(22)).unwrap();
+    assert_eq!(idle.poll(&session), Ok(ready(WaitStatus::Idle, 3)));
+    let mut poll = session
+        .wait_for_idle(grant, Offset(3), sec(1), Duration::ZERO)
+        .unwrap();
+    assert_eq!(poll.poll(&session), Ok(ready(WaitStatus::Timeout, 3)));
+    assert_eq!(
+        session
+            .wait_for_idle(grant, Offset(3), Duration::ZERO, sec(1))
+            .err(),
+        Some(Error::InvalidIdle)
+    );
+}
+
+#[test]
+fn bursts_postpone_idle_without_extending_the_overall_deadline() {
+    let (mut session, grant) = running(32);
+    let sec = Duration::from_secs;
+    let mut short = session
+        .wait_for_idle(grant, Offset(0), sec(2), sec(4))
+        .unwrap();
+    let mut long = session
+        .wait_for_idle(grant, Offset(0), sec(2), sec(10))
+        .unwrap();
+    for t in 1..=3 {
+        session.advance_to(sec(t)).unwrap();
+        session.append("€").unwrap();
+        for wait in [&mut short, &mut long] {
+            assert_eq!(wait.poll(&session), Ok(WaitPoll::Pending));
+        }
+        assert_eq!(long.deadline(), sec(t + 2));
+    }
+    assert_eq!(short.deadline(), sec(4));
+    session.advance_to(sec(4)).unwrap();
+    assert_eq!(short.poll(&session), Ok(ready(WaitStatus::Timeout, 9)));
+    session.advance_to(sec(5)).unwrap();
+    assert_eq!(long.poll(&session), Ok(ready(WaitStatus::Idle, 9)));
+    let mut end = session
+        .wait_for_idle(grant, Offset(0), sec(1), sec(3))
+        .unwrap();
+    session.transition(Event::OutputEof).unwrap();
+    assert_eq!(end.poll(&session), Ok(ready(WaitStatus::Eof, 9)));
+    session.revoke(grant.bridge());
+    assert_eq!(end.poll(&session), Err(Error::NotFound));
+}
+
+#[test]
+fn incomplete_capture_wakes_both_modes_before_their_deadlines() {
+    let (mut session, grant) = running(32);
+    let mut idle = session
+        .wait_for_idle(grant, Offset(0), DEFAULT_TIMEOUT, MAX_TIMEOUT)
+        .unwrap();
+    let mut any = session
+        .wait_for_any(grant, Offset(0), &["login:", "panic"], MAX_TIMEOUT)
+        .unwrap();
+    session.append("log").unwrap();
+    for wait in [&mut any, &mut idle] {
+        assert_eq!(wait.poll(&session), Ok(WaitPoll::Pending));
+    }
+    session.transition(Event::CleanupFailed).unwrap();
+    for wait in [&mut any, &mut idle] {
+        assert_eq!(
+            wait.poll(&session),
+            Ok(WaitPoll::Ready(WaitResult {
+                status: WaitStatus::Eof,
+                next: Offset(3),
+                incomplete: true,
+            }))
+        );
+    }
+}

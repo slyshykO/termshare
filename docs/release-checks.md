@@ -18,6 +18,10 @@ The [native CI runs](https://github.com/slyshykO/termshare/actions/workflows/ci.
 
 The board check closes every viewer, reconnects the human client, pairs two independent bridges, checks a counted action and its duplicate, takes back control, stops the child and immediately reopens the port. It arms the fixture's next-byte probe across reconnect and again across port reopen. The USB fixture treats LF immediately after CR as part of CRLF. It cannot certify electrical UART timing, BREAK, control lines or unplug recovery. Keep input unshared on unverified combinations. See the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md) for the remaining manual gates.
 
+## MCP board bring-up
+
+The [simulated board test](https://github.com/slyshykO/termshare/blob/main/crates/termshare/tests/mcp/bringup.rs) uses two bridges and a private PTY. It exercises DHCP, transfer errors, split prompts, boot outcomes, silence and duplicate writes. Physical UART verification of the extended wait tools is pending.
+
 ## Compatibility and defaults
 
 - Match client, daemon and bridge builds for deployment. `daemon status` shows the client and daemon versions and IPC revision. Version 1 accepts the original v1 record layout. Clients refuse explicitly incompatible records. MCP tests exercise both 2025-11-25 initialization and 2026-07-28 discovery.

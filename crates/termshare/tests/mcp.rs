@@ -15,6 +15,8 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[path = "mcp/board.rs"]
 mod board;
+#[path = "mcp/bringup.rs"]
+mod bringup;
 #[path = "common/client.rs"]
 mod client;
 
@@ -173,13 +175,21 @@ impl Bridge {
             assert_eq!(result["ttlMs"], 0);
         }
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 9);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
-            let write = matches!(name, "send_input" | "send_key");
+            let write = matches!(name, "send_input" | "send_key" | "send_and_wait");
             assert!(
                 write
-                    || ["list_sessions", "read_screen", "read_output", "wait_for"].contains(&name)
+                    || [
+                        "list_sessions",
+                        "read_screen",
+                        "read_output",
+                        "wait_for",
+                        "wait_for_any",
+                        "wait_for_idle"
+                    ]
+                    .contains(&name)
             );
             assert_eq!(tool["annotations"]["readOnlyHint"], !write);
             if write {
@@ -198,10 +208,23 @@ impl Bridge {
                 sample["text"] = json!("no\n");
                 assert!(!valid.is_valid(&sample));
             }
+            if name == "send_and_wait" {
+                let valid = jsonschema::validator_for(input).unwrap();
+                let mut sample = json!({"session_id":"6ba1409e-9531-4486-a714-594d8dff5fe3","lease_id":"9c372c05-0846-45bc-9da4-f60b03d6a8ab","seq":1,"text":"hello","ending":"cr"});
+                assert!(!valid.is_valid(&sample), "{input}");
+                sample["literals"] = json!(["prompt"]);
+                assert!(valid.is_valid(&sample), "{input}");
+                sample["idle_ms"] = json!(100);
+                assert!(!valid.is_valid(&sample));
+                sample.as_object_mut().unwrap().remove("literals");
+                assert!(valid.is_valid(&sample));
+                sample.as_object_mut().unwrap().remove("ending");
+                assert!(!valid.is_valid(&sample));
+            }
             if name == "read_output" {
                 assert_eq!(input["properties"]["max_bytes"]["default"], 4096);
             }
-            if name == "wait_for" {
+            if name.starts_with("wait_for") || name == "send_and_wait" {
                 assert_eq!(input["properties"]["timeout_ms"]["default"], 5000);
             }
             let output = &tool["outputSchema"];
@@ -323,6 +346,9 @@ fn main() {
         }
         return;
     }
+    if env::args().nth(1).as_deref() == Some("--bringup-child") {
+        return bringup::child();
+    }
     if env::args().nth(1).as_deref() == Some("--child") {
         return child();
     }
@@ -334,6 +360,9 @@ fn main() {
         .unwrap();
     assert!(!invalid.status.success() && invalid.stdout.is_empty() && !invalid.stderr.is_empty());
 
+    let offline = rt.json(&["doctor", "--json"]);
+    assert_eq!(offline["reachable"], false);
+    assert!(!offline.to_string().contains("token"));
     let mut a = Bridge::open(&rt, false);
     assert_eq!(
         a.call("list_sessions", json!({}))["error"]["code"],
@@ -341,6 +370,10 @@ fn main() {
     );
     rt.ok(&["daemon", "start"]);
     let id = rt.launch();
+    let report = rt.json(&["doctor", "uart", "--json"]);
+    assert_eq!(report["reachable"], true);
+    assert_eq!(report["bridges"], json!([]));
+    assert!(rt.ok(&["doctor"]).contains("list_sessions"));
     let pid = rt.info()["pid"].clone();
     let mut b = Bridge::open(&rt, true);
     let first = a.list();
@@ -353,6 +386,13 @@ fn main() {
     let agents = rt.agents();
     let agents = agents.as_array().unwrap();
     assert_eq!(agents.len(), 2);
+    assert_eq!(
+        rt.json(&["doctor", "uart", "--json"])["bridges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     for expected in [aid, bid] {
         assert!(
             agents
@@ -405,6 +445,14 @@ fn main() {
             .contains("retained history")
     );
 
+    let report = rt.json(&["doctor", "uart", "--json"]);
+    assert!(!report.to_string().contains("retained history"));
+    let bridges = report["bridges"].as_array().unwrap();
+    let grant = &bridges.iter().find(|b| b["bridge_id"] == bid).unwrap()["grants"][0];
+    assert_eq!(grant["history"], true);
+    assert_eq!(grant["screen"], true);
+    assert!(grant["remaining_ms"].is_null());
+    assert!(rt.ok(&["doctor", "uart"]).contains("read-only"));
     let read = json!({"session_id":id,"cursor":cursor});
     let wait = json!({"session_id":id,"cursor":cursor,"literal":"ready>","timeout_ms":30000});
     let wa = a.begin("wait_for", wait.clone());
@@ -437,6 +485,7 @@ fn main() {
     assert_eq!(a.list()["sessions"], json!([]));
     let mut during_close = pending.clone();
     during_close["cursor"] = b.list()["sessions"][0]["end"].clone();
+    b.begin("wait_for_idle", json!({"session_id":id, "cursor":during_close["cursor"], "idle_ms":30000, "timeout_ms":30000}));
     b.begin("wait_for", during_close);
     assert_eq!(b.list()["bridge_id"], bid);
     b.close();
@@ -448,6 +497,8 @@ fn main() {
     assert_eq!(fresh["sessions"], json!([]));
     let new_id = fresh["bridge_id"].as_str().unwrap();
     assert_ne!(new_id, bid);
+    let report = rt.ok(&["doctor", "uart"]);
+    assert!(report.contains(new_id) && !report.contains(bid));
     assert!(
         !rt.cli()
             .args(["share", "uart", bid])
@@ -485,7 +536,10 @@ fn main() {
     a.close();
     b.close();
     check_input(&rt);
-    println!("M4 and M5 passed with two isolated MCP clients, real PTY output and bridge restarts");
+    bringup::check(&rt);
+    println!(
+        "MCP checks passed with two isolated clients, bridge restarts and simulated board output"
+    );
 }
 
 fn check_ssh(dir: &str) {
@@ -588,6 +642,19 @@ fn check_input(rt: &Runtime) {
     assert_eq!(lease["next_seq"], 1);
     assert!((1..=30000).contains(&lease["remaining_ms"].as_u64().unwrap()));
     assert_eq!(rt.info()["writer"], aid);
+    let report = rt.json(&["doctor", "uart", "--json"]);
+    assert_eq!(report["sessions"][0]["input"]["holder"], aid);
+    assert_eq!(report["sessions"][0]["input"]["uncertain"], false);
+    assert!(
+        report["sessions"][0]["input"]["remaining_secs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        a.list()["sessions"][0]["lease"]["lease_id"],
+        lease["lease_id"]
+    );
     assert!(b.list()["sessions"][0].get("lease").is_none());
     let mut cmd = json!({"session_id":id,"lease_id":lease["lease_id"],"seq":1,"text":"m5-check","ending":"cr"});
     assert_eq!(

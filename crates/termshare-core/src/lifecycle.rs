@@ -147,6 +147,10 @@ impl Session {
         ) {
             return Err(Error::InvalidTransition);
         }
-        self.transcript.append(text)
+        self.transcript.append(text)?;
+        if !text.is_empty() {
+            self.last_output = self.now;
+        }
+        Ok(())
     }
 }

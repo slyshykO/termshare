@@ -30,6 +30,12 @@ use crate::{
 pub const BLOCKED: &str = "Input ignored. Check the input holder and take control before typing.";
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
+// A combined call must have time to finish both phases before the bridge gives up.
+const _: () = assert!(
+    WRITE_TIMEOUT.as_secs() + termshare_core::matcher::MAX_TIMEOUT.as_secs()
+        < crate::ipc::wire::AGENT_TIMEOUT.as_secs()
+);
+
 #[cfg(test)]
 mod tests;
 

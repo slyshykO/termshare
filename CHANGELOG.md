@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Inspect live MCP connections, grants and input leases with `termshare doctor [SESSION] [--json]`.
+- Wait for the first of several prompts with `wait_for_any` or detect quiet output with `wait_for_idle`.
+- Send a leased text action and collect its receipt, wait result and first output page with `send_and_wait`. The bridge blocks this operation on older daemons before sending input.
+
 ## 0.3.0 - 2026-12-28
 
 ### Added

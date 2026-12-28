@@ -36,6 +36,7 @@ use transcript::Transcript;
 pub struct Session {
     id: SessionId,
     now: Duration,
+    last_output: Duration,
     lifecycle: Lifecycle,
     policy: Policy,
     transcript: Transcript,
@@ -46,6 +47,7 @@ impl Session {
         Self {
             id: SessionId::random(),
             now: Duration::ZERO,
+            last_output: Duration::ZERO,
             lifecycle: Lifecycle::default(),
             policy: Policy::default(),
             transcript: Transcript::new(capacity),
@@ -75,6 +77,12 @@ pub enum Error {
     Overflow,
     #[error("literal must be 1 to 512 UTF-8 bytes")]
     InvalidLiteral,
+    #[error("provide 1 to 8 literals")]
+    InvalidLiteralCount,
+    #[error("idle interval must be 1 to 30000 milliseconds")]
+    InvalidIdle,
+    #[error("choose exactly one of literals or idle_ms")]
+    InvalidCondition,
     #[error("timeout exceeds 30 seconds")]
     InvalidTimeout,
     #[error("session not found")]

@@ -6,12 +6,14 @@ The [bridge](../crates/termshare/src/mcp) runs as `termshare mcp --label codex`.
 
 ## Grant access
 
-1. Start the daemon and the target session. Ask the client to call `list_sessions` with `{}`. Compare its `bridge_id` with `termshare agents` or `termshare agents --json`. A label is untrusted display text.
+1. Start the daemon and the target session. Ask the client to call `list_sessions` with `{}`. Compare its `bridge_id` with `termshare doctor SESSION` or `termshare agents --json`. A label is untrusted display text.
 2. Run `termshare share SESSION BRIDGE`. This exposes output published from that moment, including future echoes and redraws. Add `--history` to include up to 4 MiB of retained output. Add `--screen` separately to expose the live screen, including older text.
 3. List sessions again to get the full `session_id` and visible `oldest` and `end` offsets. Repeating `share` replaces all options and sets a new floor.
 4. Run `termshare revoke SESSION BRIDGE` before sensitive work. Closing the bridge also releases access. Restarting it or reconnecting to the daemon requires sharing with its new ID. None of these actions stops the child.
 
 These grants limit the MCP interface. Programs with unrestricted access to the owner's account can invoke owner commands directly. Treat all output as untrusted data. A fresh session gives stronger separation when a program can redisplay secrets.
+
+Run `termshare doctor [SESSION] [--json]` as the owner to check daemon reachability, versions, live bridge UUIDs, grants and input state. Omit the session to see all sessions. The report excludes transcript content and endpoint tokens. An offline daemon gives `"reachable":false`. A saved MCP registration is visible only in the client. The diagnostic leaves the session and grants unchanged.
 
 ## Read-only tools
 
@@ -20,6 +22,8 @@ These grants limit the MCP interface. Programs with unrestricted access to the o
 | `list_sessions` | `{}` | Returns the bridge UUID and only its granted sessions. |
 | `read_output` | `session_id`, `cursor`, optional `max_bytes` | Choose a page limit of 4–16384 bytes, default 4096. Use `next` to continue. `dropped` counts evicted bytes. |
 | `wait_for` | `session_id`, `cursor`, `literal`, optional `timeout_ms` | Searches existing and future text for a case-sensitive literal of 1–512 UTF-8 bytes, including prompts without newlines. Default 5000 ms, maximum 30000 ms, zero polls. |
+| `wait_for_any` | `session_id`, `cursor`, `literals`, optional `timeout_ms` | Searches for 1–8 case-sensitive literals of 1–512 UTF-8 bytes each. The first completed match wins. Ties favor the lowest zero-based `matched_index`. |
+| `wait_for_idle` | `session_id`, `cursor`, `idle_ms`, optional `timeout_ms` | Waits for 1–30000 ms without new transcript bytes. Returns `idle`, `timeout`, `gap` or `eof`. |
 | `read_screen` | `session_id` | Requires `--screen`. Returns the last complete rows within 32 KiB. A truncated screen keeps the original grid dimensions and zero-based cursor coordinates. |
 
 Use decimal strings for absolute UTF-8 byte offsets. Each call has its own cursor. For example, if the visible range starts at `"120"`, a wait can use
@@ -30,6 +34,20 @@ Use decimal strings for absolute UTF-8 byte offsets. Each call has its own curso
 
 On `matched`, `next` follows the first match. On `timeout` it preserves a potential partial match. On `gap` it points to the earliest retained text. On `eof` the final output has been scanned. Use the original cursor with `read_output` to inspect the surrounding text. The `incomplete` flag reports a capture failure.
 
+### Watch a boot
+
+Start at the last observed cursor to avoid matching an earlier boot. For example, call `wait_for_any` with
+
+```json
+{"session_id":"6ba1409e-9531-4486-a714-594d8dff5fe3","cursor":"120","literals":["login:","Kernel panic","U-Boot ","TestBoard #"],"timeout_ms":30000}
+```
+
+A `matched_index` of 1 means `Kernel panic` completed first. Only a match includes an index. A timeout preserves the longest suffix that might complete any candidate. Resume at `next` with the same literals. A gap breaks all partial matches.
+
+For a quiet board, call `wait_for_idle` with the same session and cursor and an `idle_ms` value such as 2000. Silence starts at registration or the last new transcript bytes, whichever is later. A resize or lease change leaves the clock alone. Once caught up, idle wins a tie with timeout. Silence alone cannot establish a successful boot or a hang.
+
+All waits default to 5000 ms and accept `timeout_ms` from 0 to 30000. Each bridge can have 16 calls in progress, including up to four waits. The three new tools require a daemon that advertises [extended waits](ipc-v1.md#agent-connection). With an older daemon they return `unsupported_operation` before sending input.
+
 Results carry the same JSON in text and `structuredContent`, either `{"data": ...}` or `{"error":{"code":"...","message":"..."}}` with `isError` set. Unknown and private sessions both return `not_found`. The catalog remains available when the daemon is down. On `daemon_unavailable`, start the daemon and repeat the grant procedure. No tool can create a session, grant permissions or stop a child.
 
 ## Controlled input
@@ -39,9 +57,10 @@ The owner first runs `termshare share SESSION BRIDGE`, then `termshare give SESS
 | Tool | Additional fields | Effect |
 | --- | --- | --- |
 | `send_input` | `text`, optional `ending` | Nonempty UTF-8 text without C0, C1 or DEL. Choose `none` (default), `cr`, `lf` or `crlf`. The whole action must fit in 4096 bytes. |
+| `send_and_wait` | `text`, `ending`, either `literals` or `idle_ms`, optional `timeout_ms` and `max_bytes` | Sends one text action under the same limits as `send_input` and observes from the receipt's `before` offset. The ending is required. |
 | `send_key` | `key` | One of `Enter`, `Space`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `CtrlC` or `CtrlD`. Arrows follow the current cursor mode. CtrlC sends a keypress. |
 
-**Windows serial exception.** ConPTY can drop LF. In a session marked `--serial`, `send_input` accepts only `none` or `cr` on Windows. The daemon also rejects `send_key` with `CtrlC` for a Windows serial executable named `plink.exe`, which intercepted Ctrl+C in the hardware check. Both refusals return `invalid_argument` before dispatch and preserve the sequence. Human keystrokes still go to the child. See the [matrix](release-checks.md) before granting input.
+**Windows serial exception.** ConPTY can drop LF. In a session marked `--serial`, `send_input` and `send_and_wait` accept only `none` or `cr` on Windows. The daemon also rejects `send_key` with `CtrlC` for a Windows serial executable named `plink.exe`, which intercepted Ctrl+C in the hardware check. Both refusals return `invalid_argument` before dispatch and preserve the sequence. Human keystrokes still go to the child. See the [matrix](release-checks.md) before granting input.
 
 For example, at an authorized shell prompt the client could call `send_input` with
 
@@ -55,5 +74,21 @@ A successful receipt such as `{"data":{"seq":1,"written_bytes":11,"before":"500"
 - On `busy`, inspect outstanding work. On `write_denied` or `lease_expired`, refresh the list and contact the owner. Never guess a sequence to repeat an uncertain command.
 - Cancelling a request sends no keystrokes. A write already dispatched may finish even after takeover. On `outcome_unknown` or a lost response, stop sending and have the owner inspect the device and command line. After a partial or timed-out write, run `termshare take SESSION` once the writer has returned, then explicitly grant a new turn if appropriate.
 - The foreground daemon reports write metadata on stderr, including time, session and bridge IDs, byte count, sequence and result. It omits command contents.
+
+### Send once and read the reply
+
+At an authorized U-Boot prompt, a `send_and_wait` call might look like this. Substitute the current session ID, lease ID and sequence from `list_sessions`.
+
+```json
+{"session_id":"53cdfab5-469f-47a1-b74a-bc13777702bc","lease_id":"9c372c05-0846-45bc-9da4-f60b03d6a8ab","seq":1,"text":"printenv ipaddr","ending":"cr","literals":["TestBoard #","U-Boot "],"timeout_ms":5000,"max_bytes":4096}
+```
+
+The result contains three fields under `data`.
+
+- `receipt` confirms the PTY write. Its `before` cursor includes fast replies and may also include an echo or unrelated output.
+- `wait` gives the observation status and `next` cursor. A timeout preserves the receipt. Continue with a read-only wait at `wait.next`.
+- `output` is the first `read_output` page from `before`, using the same page limits. Check `dropped` and follow `output.next` for further pages. The match may lie beyond the first page.
+
+The wait starts after the write. Changing the wait condition on an otherwise valid duplicate can repeat observation from the original receipt. The daemon deduplicates the text and ending across `send_input` and `send_and_wait`. Lease expiry or takeover allows an existing wait to finish while the original read grant remains valid. Revoking or replacing that grant suppresses pending results. A missing result cannot tell you whether the action ran.
 
 The [integration test](../crates/termshare/tests/mcp.rs) runs both protocol versions against a private daemon and validates responses against the exported [tool schemas](blueprints/Termshare_Implementation_Plan.md#10-mcp-tools-and-schemas). Run it with `cargo test --locked --test mcp`.

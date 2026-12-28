@@ -3,6 +3,7 @@
 mod attach;
 mod console;
 mod control;
+mod doctor;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -68,6 +69,12 @@ enum Command {
         tail: usize,
         #[arg(long)]
         follow: bool,
+    },
+    /// Diagnose daemon connectivity, MCP bridges and session access.
+    Doctor {
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// List connected bridges and their grants.
     Agents {

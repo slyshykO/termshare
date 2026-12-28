@@ -2,9 +2,9 @@
 
 Termshare runs local programs in daemon-owned pseudoterminals. You can close the launching terminal, follow a transcript from another client and stop the program later.
 
-**Current status (M6)** — Multiple MCP clients can independently read output and wait for prompts. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard. Review the [tested combinations and known exceptions](docs/release-checks.md) before sharing a device.
+**Current status** — Multiple MCP clients can independently read output, wait for one of several prompts or detect a quiet interval. All access starts disabled. The owner can share a session for observation and grant one bridge a timed turn at the keyboard. Review the [tested combinations and known exceptions](docs/release-checks.md) before sharing a device.
 
-The [MCP improvement plan](docs/blueprints/mcp-improvements.md) proposes connection diagnostics and new ways to wait for serial output.
+For board bring-up, see [MCP examples](docs/mcp-v1.md#watch-a-boot) and the [implementation plan](docs/blueprints/mcp-improvements.md).
 
 ## Install a native build
 
@@ -113,7 +113,7 @@ Start a session as above. Configure the client to launch `termshare mcp --label 
 codex mcp add termshare -- termshare mcp --label codex
 ```
 
-Ask the client to call `list_sessions`. It should return an empty list and a bridge UUID. In another terminal run `termshare agents` and match the UUID. Multiple clients can use the same label. Replace `BRIDGE_ID` below with the UUID or a unique prefix of at least eight hex digits.
+Ask the client to call `list_sessions`. It should return an empty list and a bridge UUID. In another terminal run `termshare doctor demo` and match the UUID. Use `termshare doctor --json` to inspect all sessions, live bridges, grants and input leases. Multiple clients can use the same label. Replace `BRIDGE_ID` below with the UUID or a unique prefix of at least eight hex digits.
 
 ```sh
 termshare share demo BRIDGE_ID
@@ -135,6 +135,8 @@ The status row shows the bridge ID prefix and time remaining. Ordinary typing an
 
 A turn lasts 1–300 seconds. Detaching the controller ends it unless you explicitly add `--allow-detached`. A bridge disconnect, session stop or replacement grant also ends it. `termshare agents` and `termshare info demo` show who holds input.
 
+The `send_and_wait` tool sends one authorized text action and returns a write receipt, a wait result and a page of output. A timeout can follow a successful write. Continue reading with `read_output` at `output.next` without sending the action again.
+
 A bridge with input can execute commands through the connected program, including local escapes. Grant access only to a trusted client. See [controlled input](docs/mcp-v1.md#controlled-input) for receipt handling, retries and recovery after an uncertain write.
 
 ## Test on a board
@@ -147,7 +149,7 @@ On Windows, use `cr` or `none` with `--serial`. The daemon rejects LF and CRLF e
 
 Each `Session` owns one UTF-8 transcript. Readers supply absolute byte offsets and resume at the returned `next` position. A page reports evicted bytes in `dropped`. Requests before the grant's privacy floor fail even when the ring has already evicted that history.
 
-The caller supplies monotonic elapsed time through `Session::advance_to`. Tests advance directly to lease, wait, drain and retention deadlines. A wait checks one page per poll. Poll again on `More`, wait for a change or deadline on `Pending`, and use the returned offset on `Ready`. Revalidate the grant before sending a response.
+The caller supplies monotonic elapsed time through `Session::advance_to`. Tests advance directly to lease, wait, drain and retention deadlines. A literal wait checks one page per poll. An idle wait tracks when transcript bytes last arrived. Poll again on `More`, wait for a change or deadline on `Pending`, and use the returned offset on `Ready`. Revalidate the grant before sending a response.
 
 The [streaming parser](crates/termshare/src/terminal/projection.rs) feeds projected text to the core. It strips terminal escape sequences and preserves tabs, carriage returns and newlines. A separate [virtual screen](crates/termshare/src/terminal/display.rs) processes the same output while detached. Each viewer receives a snapshot followed by coalesced screen changes. Use `log --follow` to see transient lines.
 
@@ -174,7 +176,7 @@ checkout use the Cargo package version.
 
 The [detached integration test](crates/termshare/tests/detached.rs) uses a private temporary runtime. It recovers from a killed daemon, rejects the wrong endpoint token, kills a real log follower, checks the child's PID and counter, drains final output and verifies that the fixture releases a file lock on shutdown.
 
-The [MCP test](crates/termshare/tests/mcp.rs) runs two live bridges, checks all six tool schemas and verifies that concurrent duplicate requests reach a raw PTY only once. The [writer tests](crates/termshare/src/daemon/session/input/tests.rs) force short writes, takeover, cancellation and partial failure.
+The [MCP test](crates/termshare/tests/mcp.rs) runs two live bridges, checks all nine tool schemas and verifies that concurrent duplicate requests reach a raw PTY only once. The [writer tests](crates/termshare/src/daemon/session/input/tests.rs) force short writes, takeover, cancellation and partial failure.
 
 The [interactive test](crates/termshare/tests/interactive.rs) drives the real client through a second native PTY. It exercises read-only viewing, exclusive control, keyboard input, resize, detach, client loss and reattachment.
 
