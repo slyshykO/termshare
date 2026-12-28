@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "termshare"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "termshare-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "thiserror 2.0.27",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "termshare-serial"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",

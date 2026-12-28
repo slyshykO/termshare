@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-28
+
 ### Added
 
 - Connect to serial devices with the bundled `termshare-serial` monitor, either directly or inside a detachable Termshare session.
