@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.2 - 2026-12-28
+
 ### Changed
 
 - The RP2040-Zero USB fixture now uses `pastey` and `critical-section` through local adapters in place of the unmaintained `paste` and `bare-metal` packages.
