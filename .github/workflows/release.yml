@@ -13,6 +13,8 @@ jobs:
   checks:
     if: github.event.created && !github.event.deleted
     uses: ./.github/workflows/ci.yml
+    with:
+      optional_macos: true
 
   publish:
     needs: checks
@@ -44,6 +46,10 @@ jobs:
           assets=()
           for target in pc-windows-msvc.zip unknown-linux-gnu.tar.gz apple-darwin.tar.gz; do
             matches=("termshare-$tag-"*-"$target")
+            if [[ $target == apple-darwin.tar.gz && ${#matches[@]} == 0 ]]; then
+              echo "::warning::No macOS archive for $tag. Publishing Windows and Linux packages only."
+              continue
+            fi
             if (( ${#matches[@]} != 1 )); then
               echo "::error::Expected one $target archive for $tag, found ${#matches[@]}"
               exit 1

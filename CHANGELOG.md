@@ -8,6 +8,10 @@
 - Wait for the first of several prompts with `wait_for_any` or detect quiet output with `wait_for_idle`.
 - Send a leased text action and collect its receipt, wait result and first output page with `send_and_wait`. The bridge blocks this operation on older daemons before sending input.
 
+### Changed
+
+- Releases can publish Windows and Linux packages even if the macOS build fails. Branch and pull request CI still require macOS.
+
 ## 0.3.0 - 2026-12-28
 
 ### Added

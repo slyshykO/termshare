@@ -9,6 +9,11 @@ on:
       - '[0-9]+.[0-9]+.[0-9]+'
   pull_request:
   workflow_call:
+    inputs:
+      optional_macos:
+        description: Allow the release to proceed if the macOS build fails
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +37,7 @@ jobs:
   test:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' && inputs.optional_macos == true }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

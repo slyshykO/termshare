@@ -233,10 +233,13 @@ If a push fails, the release commit and tag stay local. Resolve the Git error an
 retry the two push commands without running `set-version` again.
 
 Pushing a new `vX.Y.Z` or `X.Y.Z` tag starts the [Release workflow](.github/workflows/release.yml).
-It runs CI on the tagged commit and verifies the archive names and checksums.
-Once the checks pass, it creates a [GitHub Release](https://github.com/slyshykO/termshare/releases)
-with generated notes, the Windows ZIP, Linux and macOS tarballs, and a
-`.sha256` file for each archive. Moving or deleting a tag does not publish a release.
+The Windows, Linux and RP2040-Zero checks must pass. The workflow also runs
+the macOS build and includes its tarball when available. If that build fails,
+the workflow still creates a [GitHub Release](https://github.com/slyshykO/termshare/releases)
+with the Windows ZIP and Linux tarball. It verifies each archive's name and
+checksum before publishing it alongside its `.sha256` file and generated notes.
+Branch and pull request CI still require macOS. Moving or deleting a tag does
+not publish a release.
 
 Check for other unpublished tags before running `set-version`.
 [GitHub skips tag push events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)
