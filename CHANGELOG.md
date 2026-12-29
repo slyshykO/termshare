@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.3 - 2026-12-29
+
 ### Added
 
 - The repository now includes the [MIT license](LICENSE).
