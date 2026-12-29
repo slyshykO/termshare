@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- The repository now includes the [MIT license](LICENSE).
+
+### Changed
+
+- Release builds now optimize for size, use link-time optimization, strip debug information and trim build paths from object files.
+- The MCP bridge now uses `rmcp` 3.17.1. Its integration tests validate schemas with `jsonschema` 0.68.0.
+
 ## 0.4.2 - 2026-12-28
 
 ### Changed

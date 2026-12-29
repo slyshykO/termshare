@@ -38,6 +38,12 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 proptest = { version = "1", default-features = false, features = ["std"] }
-jsonschema = { version = "0.67", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = true
+opt-level = "s"
+strip = "debuginfo"
+trim-paths = "object"
