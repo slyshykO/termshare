@@ -3,6 +3,9 @@ use anyhow::{Context, Result, ensure};
 use crossterm::terminal;
 #[path = "common/client.rs"]
 mod client;
+#[cfg(unix)]
+#[path = "common/manager.rs"]
+mod manager;
 use client::Client;
 use serde_json::Value;
 use std::{
@@ -118,7 +121,9 @@ fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
     panel.wait("Resize to at least")?;
     panel.resize(96, 24)?;
     panel.wait("Viewers")?;
-    panel.input.write_all(b"sy?")?;
+    panel.input.write_all(b"s")?;
+    panel.wait("Share future output")?;
+    panel.input.write_all(b"n?")?;
     panel.wait("Manager help")?;
     ensure!(test.info()? == before && grants()? == serde_json::json!([]));
     panel.input.write_all(b"?")?;
@@ -148,12 +153,47 @@ fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
     let mut panel = Client::open(test.0.path(), &["ui"])?;
     panel.wait(bridge_id)?;
     panel.wait("Observe")?;
-    panel.input.write_all(b"rygy]")?;
-    panel.wait("turn 120s")?;
+    panel.input.write_all(b"s")?;
+    panel.wait("Already shared")?;
+    panel.input.write_all(b"g")?;
+    panel.wait("Give input for 60s")?;
+    panel.resize(60, 15)?;
+    panel.wait("Resize to at least")?;
+    panel.resize(96, 24)?;
+    panel.wait("Viewers")?;
+    panel.input.write_all(b"y]")?;
+    panel.wait("[ ] 120s")?;
     ensure!(grants()? == shared && test.info()?["writer"] == "human");
+    panel.input.write_all(b"[[[g")?;
+    panel.wait("Give input for 15s")?;
+    panel.input.write_all(b"yy")?;
+    panel.wait("Keyboard turn confirmed")?;
+    let lease = test.info()?;
+    ensure!(lease["input"]["holder"] == bridge_id);
+    ensure!((1..=15).contains(&lease["input"]["remaining_secs"].as_u64().unwrap()));
+    panel.input.write_all(b"r")?;
+    panel.wait("Revoke access")?;
+    panel.input.write_all(b"ty")?;
+    panel.wait("Human control confirmed")?;
+    ensure!(test.info()?["writer"] == "human" && grants()? == shared);
+    panel.input.write_all(b"r")?;
+    panel.wait("Revoke access")?;
+    panel.input.write_all(b"y")?;
+    panel.wait("Access revoked")?;
+    ensure!(grants()? == serde_json::json!([]));
+    panel.input.write_all(b"s")?;
+    panel.wait("Share future output")?;
+    panel.input.write_all(b"y")?;
+    panel.wait("Sharing future output only")?;
+    let future = grants()?;
+    ensure!(
+        future[0]["session_id"] == session_id
+            && future[0]["history"] == false
+            && future[0]["screen"] == false
+    );
     test.cli(&["give", session_id, bridge_id, "--for", "30s"])?;
     panel.wait("Input")?;
-    panel.input.write_all(b"tq")?;
+    panel.input.write_all(b"q")?;
     panel.finish(true)?;
     let after = test.info()?;
     for field in ["session_id", "pid", "viewers", "cols", "rows"] {
@@ -188,6 +228,8 @@ fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--child") {
         return fixture();
     }
+    #[cfg(unix)]
+    manager::lost_reply_and_slow_refresh()?;
     let test = Daemon(tempfile::tempdir()?);
     offline_manager(&test)?;
     let executable = env::current_exe()?;

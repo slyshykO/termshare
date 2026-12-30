@@ -312,6 +312,36 @@ Revoke access before entering secrets. Treat terminal output as untrusted
 data. These controls govern the MCP tools. A client with unrestricted shell
 access under your account can also run owner commands directly.
 
+### Manage access in the terminal panel
+
+Run `termshare ui` in terminal B. Keep the controller open in terminal A.
+Use Up/Down for sessions and Left/Right for bridges. Compare the full bridge
+UUID with `list_sessions`, especially when labels repeat.
+
+| Key | Effect |
+| --- | --- |
+| `s` | Share future output, including echoed input. The panel leaves existing grants unchanged. |
+| `[` / `]` | Choose 15, 30, 60, 120 or 300 seconds. The default is 60. |
+| `g` | Give the observing bridge keyboard access for the selected duration. Verify a clean prompt in terminal A first. The bridge can run arbitrary commands during its turn. |
+| `t` | Immediately reclaim input for the selected session, regardless of the highlighted bridge. Observation continues. |
+| `r` | Remove the selected bridge's read and input access for this session. |
+| `?` / Escape / `q` | Show help, dismiss a dialog or close the panel. Closing leaves sessions and grants intact. |
+
+For share, give and revoke, check both UUIDs and press `y` within ten
+seconds. Press `n` or Escape to cancel. Enter never confirms. Avoid pasting
+into the panel because some terminals report pasted text as keystrokes.
+Shrinking below 72×18 cancels confirmation. Takeover remains available.
+
+If a write is uncertain, inspect the device before pressing `t`, which
+can acknowledge that uncertainty. Takeover and revocation cannot undo
+dispatched input. Check for a partially typed command before continuing.
+
+The panel rechecks the session and bridge before sending a change. Another
+owner can still change access between that check and the daemon applying
+the request. If the panel loses a reply, it refreshes without resending.
+Treat data marked **STALE** as unconfirmed. Check `termshare doctor uart`
+and `termshare agents` before deciding whether to act again.
+
 ## Hand over the keyboard
 
 Only grant input to a trusted client. It can execute commands in the connected

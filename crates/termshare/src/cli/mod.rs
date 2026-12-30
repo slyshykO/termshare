@@ -22,7 +22,7 @@ enum Command {
     /// Manage the per-user daemon.
     #[command(subcommand)]
     Daemon(Daemon),
-    /// View live sessions and MCP bridge access in a read-only terminal panel.
+    /// Monitor sessions and manage MCP observation and keyboard access.
     Ui,
     /// Create a private session and attach unless detached.
     Run {

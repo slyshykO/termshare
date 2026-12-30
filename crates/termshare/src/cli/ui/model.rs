@@ -1,15 +1,13 @@
-//! Read-only owner observations. Row numbers are never authority for a selection.
+//! Owner observations. Row numbers are never authority for a selection.
 use std::time::{Duration, Instant};
 
+use super::access::{Action, Outcome, Pending};
 use crate::ipc::wire::{BridgeInfo, GrantInfo, Info};
 
 #[derive(Clone)]
 pub enum Scope {
     All,
-    #[cfg_attr(not(test), expect(dead_code, reason = "M4 adds the controller menu"))]
-    Attached {
-        session_id: String,
-    },
+    Attached { session_id: String },
 }
 
 #[derive(PartialEq, Eq)]
@@ -64,10 +62,16 @@ pub struct Model {
     pub sessions: Vec<Info>,
     pub bridges: Vec<BridgeInfo>,
     pub help: bool,
+    pub epoch: u64,
+    pub check_number: u64,
+    pub pending: Option<Pending>,
+    pub busy: Option<Action>,
+    pub outcome: Option<Outcome>,
+    pub notice: Option<&'static str>,
     session: Selection,
     bridge: Selection,
     duration_index: usize,
-    observed: Instant,
+    pub observed: Instant,
 }
 
 impl Model {
@@ -78,6 +82,12 @@ impl Model {
             sessions: vec![],
             bridges: vec![],
             help: false,
+            epoch: 0,
+            check_number: 0,
+            pending: None,
+            busy: None,
+            outcome: None,
+            notice: None,
             session: Selection::Initial,
             bridge: Selection::Initial,
             duration_index: 2,
@@ -97,7 +107,13 @@ impl Model {
         self.sessions = sessions;
         self.bridges = bridges;
         self.observed = now;
+        // Do not let a past success override a later change by another owner.
+        if self.busy.is_none() {
+            self.notice = None;
+        }
         self.connection = Connection::Online;
+        self.validate(now);
+        self.reconcile_action();
     }
 
     pub fn session_index(&self) -> Option<usize> {
@@ -162,27 +178,33 @@ impl Model {
     // List and Agents are separate observations. Do not infer revocation or
     // expiry from a mismatched pair or a local countdown reaching zero.
     pub fn updating(&self, session: &Info, now: Instant) -> bool {
-        let holder = session.input.holder.as_deref();
-        let mut grants = self
-            .bridges
-            .iter()
-            .filter_map(|b| grant(b, session).map(|g| (b.bridge_id.as_str(), g)))
-            .peekable();
-        if session.shared != grants.peek().is_some() {
-            return true;
+        inconsistent(
+            session,
+            &self.bridges,
+            now.saturating_duration_since(self.observed),
+        )
+    }
+}
+
+pub fn inconsistent(session: &Info, bridges: &[BridgeInfo], elapsed: Duration) -> bool {
+    let holder = session.input.holder.as_deref();
+    let mut grants = bridges
+        .iter()
+        .filter_map(|b| grant(b, session).map(|g| (b.bridge_id.as_str(), g)))
+        .peekable();
+    if session.shared != grants.peek().is_some() {
+        return true;
+    }
+    let mut leases = grants.filter_map(|(id, g)| Some((id, g.remaining_ms?)));
+    match (holder, leases.next()) {
+        (None, None) => false,
+        (Some(id), Some((bridge, ms))) => {
+            id != bridge
+                || leases.next().is_some()
+                || Duration::from_millis(ms) <= elapsed
+                || Duration::from_secs(session.input.remaining_secs) <= elapsed
         }
-        let mut leases = grants.filter_map(|(id, g)| Some((id, g.remaining_ms?)));
-        match (holder, leases.next()) {
-            (None, None) => false,
-            (Some(id), Some((bridge, ms))) => {
-                id != bridge
-                    || leases.next().is_some()
-                    || self.seconds_left(Duration::from_millis(ms), now) == 0
-                    || self.seconds_left(Duration::from_secs(session.input.remaining_secs), now)
-                        == 0
-            }
-            _ => true,
-        }
+        _ => true,
     }
 }
 

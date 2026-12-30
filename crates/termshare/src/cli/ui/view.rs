@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, HighlightSpacing, Paragraph, Row, Table, TableState},
 };
 
+use super::access::{Intent, Pending};
 use super::model::{Connection, Model, Scope, grant};
 
 #[derive(Default, PartialEq, Eq)]
@@ -156,12 +157,15 @@ fn bridges(model: &Model, updating: bool, now: Instant) -> Table<'static> {
 fn status(model: &Model, updating: bool) -> Span<'static> {
     let session = model.selected_session();
     if session.is_some_and(|s| s.input.uncertain) {
-        return "Uncertain write. Inspect the device before reclaiming input."
+        return "Uncertain write. Inspect the device first. t acknowledges the write."
             .yellow()
             .bold();
     }
     if session.is_some_and(|s| s.input.in_flight) {
         return "Write in flight. Dispatched input may still reach the device.".yellow();
+    }
+    if let Some(message) = model.notice {
+        return message.yellow().bold();
     }
     if model.connection == Connection::Offline {
         return "Cannot reach daemon. Check termshare daemon status.".yellow();
@@ -197,7 +201,7 @@ fn details(model: &Model, updating: bool) -> Paragraph<'static> {
 }
 
 fn help(frame: &mut Frame, pinned: bool) {
-    let area = frame.area().centered(Length(64), Length(13));
+    let area = frame.area().centered(Length(68), Length(17));
     let lines = vec![
         Line::raw(""),
         if pinned {
@@ -207,14 +211,18 @@ fn help(frame: &mut Frame, pinned: bool) {
         }
         .into(),
         "  Left / Right    Select a live MCP bridge".into(),
+        "  s               Share future output only".into(),
         "  [ / ]           Cycle the proposed turn duration".into(),
+        "  g               Give input at a clean prompt".into(),
+        "  t               Take input now, keeping observation".into(),
+        "  r               Revoke observation and input".into(),
+        "  y / n           Confirm or cancel within 10 seconds".into(),
         "  ? / Esc         Dismiss help".into(),
         "  q               Close the manager".into(),
         Line::raw(""),
         "  Compare the full bridge ID with list_sessions.".into(),
         "  Observe allows reading. Input also allows typing.".into(),
         "  A zero timer awaits confirmation from the daemon.".into(),
-        "  This read-only view cannot change access.".into(),
     ];
     frame.render_widget(Clear, area);
     frame.render_widget(
@@ -243,12 +251,76 @@ fn session_height(rows: u16, sessions: usize, bridges: usize) -> u16 {
     }
 }
 
+pub fn too_small(width: u16, height: u16) -> bool {
+    width < 72 || height < 18
+}
+
+fn confirmation(frame: &mut Frame, pending: &Pending, now: Instant) {
+    let target = &pending.target;
+    let (title, warning, consequence) = match pending.intent {
+        Intent::Share => (
+            "Share future output".to_owned(),
+            "New output can include echoed input and secrets.",
+            "No prior history, screen access or keyboard control.",
+        ),
+        Intent::Give(seconds) => (
+            format!("Give input for {seconds}s"),
+            "The bridge can run arbitrary commands for the full turn.",
+            "Confirm only after checking the device is at a clean prompt.",
+        ),
+        Intent::Revoke => (
+            "Revoke access".to_owned(),
+            "Only this bridge loses observation and keyboard access.",
+            "Revoking cannot undo input already sent to the device.",
+        ),
+    };
+    let left = pending
+        .deadline
+        .saturating_duration_since(now)
+        .as_millis()
+        .div_ceil(1000);
+    let keys = if pending.check_id.is_some() {
+        format!("Checking target…   n cancel   t take now   {left}s left")
+    } else {
+        format!("y confirm   n cancel   t take now   {left}s left")
+    };
+    let area = frame.area().centered(Length(70), Length(13));
+    let lines = vec![
+        Line::raw(""),
+        Line::from(vec!["  Session  ".bold(), clean(&target.alias).into()]),
+        Line::from(format!("           {}", clean(&target.session_id))),
+        Line::from(vec!["  Bridge   ".bold(), clean(&target.label).into()]),
+        Line::from(format!("           {}", clean(&target.bridge_id))),
+        Line::raw(""),
+        Line::from(warning).centered(),
+        Line::from(consequence).centered().yellow(),
+        Line::raw(""),
+        Line::from(keys).centered().bold(),
+    ];
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(format!(" {title} ").bold())
+                .border_style(Color::Yellow),
+        ),
+        area,
+    );
+}
+
 pub fn render(frame: &mut Frame, model: &Model, view: &mut ViewState, now: Instant) {
     let area = frame.area();
-    view.small = area.width < 72 || area.height < 18;
+    view.small = too_small(area.width, area.height);
     if view.small {
         frame.render_widget(
-            Paragraph::new("Resize to at least 72x18\nq / Esc close"),
+            Paragraph::new(vec![
+                Line::raw("Resize to at least 72x18"),
+                Line::raw("q / Esc close"),
+                Line::raw(model.selected_session().map_or_else(String::new, |s| {
+                    format!("t take input for {}", clean(&s.session_id))
+                })),
+                Line::from(status(model, false)),
+            ]),
             area,
         );
         return;
@@ -269,7 +341,7 @@ pub fn render(frame: &mut Frame, model: &Model, view: &mut ViewState, now: Insta
         Line::from(vec![
             " Termshare  ".cyan().bold(),
             mode.into(),
-            "  /  Read only".into(),
+            "  /  Session manager".into(),
         ]),
         header,
     );
@@ -325,18 +397,21 @@ pub fn render(frame: &mut Frame, model: &Model, view: &mut ViewState, now: Insta
     frame.render_widget(
         Line::from(vec![
             if pinned {
-                " Pinned  "
+                " ←→  "
             } else {
-                " ↑↓ session  "
+                " ↑↓ ←→  "
             }
             .into(),
-            "←→ bridge  ".into(),
-            format!("[ ] turn {}s  ", model.duration()).cyan(),
+            "s share  ".into(),
+            format!("g give [ ] {}s  ", model.duration()).cyan(),
+            "t take  r revoke  ".into(),
             "? help  q / Esc close".bold(),
         ]),
         footer,
     );
-    if model.help {
+    if let Some(p) = &model.pending {
+        confirmation(frame, p, now);
+    } else if model.help {
         help(frame, pinned);
     }
 }

@@ -75,7 +75,7 @@ impl Fixture {
     }
 
     fn event(&mut self, event: Event) -> Effect {
-        update(&mut self.model, &mut self.view, &event)
+        update(&mut self.model, &mut self.view, &event, self.now, self.now)
     }
 
     fn press(&mut self, code: KeyCode) -> Effect {
@@ -87,6 +87,7 @@ impl Fixture {
         self.terminal
             .draw(|frame| view::render(frame, &self.model, &mut self.view, self.now))
             .unwrap();
+        self.model.after_draw(self.view.small, self.now);
         let buffer = self.terminal.backend().buffer();
         (0..height)
             .map(|y| {
@@ -289,7 +290,7 @@ fn help_is_modal_and_resize_never_leaves_old_content_on_screen() {
         Effect::Redraw
     );
     let help = f.draw(72, 18);
-    assert!(help.contains("Manager help") && help.contains("cannot change access"));
+    assert!(help.contains("Manager help") && help.contains("Take input now"));
     assert_eq!(f.press(Down), Effect::Ignore);
     assert_eq!(f.model.session_index(), Some(0));
     assert_eq!(f.event(Event::Resize(60, 15)), Effect::Redraw);
@@ -307,7 +308,7 @@ fn help_is_modal_and_resize_never_leaves_old_content_on_screen() {
 }
 
 #[test]
-fn only_navigation_repeats_and_access_keys_are_inert() {
+fn only_navigation_repeats_and_unprompted_confirmation_is_inert() {
     let mut f = Fixture::new(Scope::All);
     f.refresh(vec![session(1), session(2)], vec![bridge(1)]);
     let key = |code, kind| Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind));
@@ -324,7 +325,7 @@ fn only_navigation_repeats_and_access_keys_are_inert() {
         Effect::Ignore
     );
     for code in [Char('s'), Char('g'), Char('r'), Char('t'), Char('y'), Enter] {
-        assert_eq!(f.press(code), Effect::Ignore);
+        assert_eq!(f.event(key(code, KeyEventKind::Repeat)), Effect::Ignore);
     }
     assert_eq!(f.model.duration(), 60);
     for seconds in [120, 300, 15, 30, 60] {
@@ -335,7 +336,7 @@ fn only_navigation_repeats_and_access_keys_are_inert() {
         f.press(Char('['));
         assert_eq!(f.model.duration(), seconds);
     }
-    assert!(f.draw(72, 18).contains("turn 300s"));
+    assert!(f.draw(72, 18).contains("[ ] 300s"));
 }
 
 #[test]
@@ -359,4 +360,207 @@ fn long_untrusted_metadata_stays_in_its_cells_and_warnings_remain_visible() {
     );
     f.model.sessions[0].input.uncertain = true;
     assert!(f.draw(72, 18).contains("Uncertain write"));
+}
+
+fn observing() -> (Info, BridgeInfo) {
+    let (mut s, mut b) = shared();
+    s.writer = Some("human".into());
+    s.input = InputStatus::default();
+    b.grants[0].remaining_ms = None;
+    (s, b)
+}
+
+impl Fixture {
+    fn give_dialog() -> Self {
+        let mut f = Self::new(Scope::All);
+        let (s, b) = observing();
+        f.refresh(vec![s], vec![b, bridge(2)]);
+        f.press(Char('g'));
+        let dialog = f.draw(72, 18);
+        assert!(dialog.contains("Give input for 60s"));
+        assert!(dialog.contains("clean prompt") && dialog.contains("10s left"));
+        assert!(dialog.contains("board-1") && dialog.contains("codex"));
+        assert!(dialog.contains(&session(1).session_id) && dialog.contains(&bridge(1).bridge_id));
+        f.now += Duration::from_millis(1);
+        f
+    }
+}
+
+#[test]
+fn confirmation_requires_one_fresh_plain_press_after_drawing() {
+    let mut f = Fixture::new(Scope::All);
+    f.refresh(vec![session(1)], vec![bridge(1), bridge(2)]);
+    f.press(Right);
+    f.press(Char('s'));
+    f.press(Char('y'));
+    assert!(f.model.pending.as_ref().unwrap().check_id.is_none());
+    let captured = f.now;
+    f.now += Duration::from_secs(1);
+    let dialog = f.draw(72, 18);
+    assert!(dialog.contains("echoed input") && dialog.contains(&bridge(2).bridge_id));
+    f.now += Duration::from_millis(5);
+    update(
+        &mut f.model,
+        &mut f.view,
+        &Event::Key(KeyEvent::from(Char('y'))),
+        captured,
+        f.now,
+    );
+    f.event(Event::Paste("y".into()));
+    f.event(Event::Key(KeyEvent::new(Char('y'), KeyModifiers::CONTROL)));
+    for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+        f.event(Event::Key(KeyEvent::new_with_kind(
+            Char('y'),
+            KeyModifiers::NONE,
+            kind,
+        )));
+    }
+    f.press(Enter);
+    assert!(f.model.pending.as_ref().unwrap().check_id.is_none());
+    f.press(Char('y'));
+    f.press(Char('y'));
+    assert!(f.model.pending.as_ref().unwrap().check_id.is_some());
+    let action = f
+        .model
+        .verified(&session(1), &[bridge(2), bridge(1)], 0, f.now)
+        .unwrap();
+    assert!(
+        matches!(action, Action::Confirmed(Intent::Share, ref t, _) if t.bridge_id == bridge(2).bridge_id)
+    );
+    assert!(
+        f.model
+            .verified(&session(1), &[bridge(2)], 0, f.now)
+            .is_none()
+    );
+    f.model.begin(action);
+    assert_eq!(f.press(Char('y')), Effect::Ignore);
+    f.model.completed(Outcome::Unknown);
+    assert!(f.draw(72, 18).contains("Outcome unknown"));
+    f.model.offline();
+    f.press(Char('s'));
+    assert!(f.model.pending.is_none());
+    f.refresh(vec![session(1)], vec![bridge(1), bridge(2)]);
+    assert!(f.draw(72, 18).contains("No automatic retry"));
+    assert!(f.model.busy.is_none() && f.model.pending.is_none());
+    assert_eq!(f.press(Char('y')), Effect::Ignore);
+}
+
+#[test]
+fn a_new_bridge_or_changed_access_invalidates_the_displayed_decision() {
+    let mut f = Fixture::give_dialog();
+    let (s, mut b) = observing();
+    b.bridge_id = bridge(3).bridge_id;
+    f.refresh(vec![s], vec![b]);
+    assert!(f.model.pending.is_none() && f.model.bridge_index().is_none());
+    assert_eq!(f.press(Char('y')), Effect::Ignore);
+    for change in 0..9 {
+        let mut f = Fixture::give_dialog();
+        f.press(Char('y'));
+        let (mut s, mut b) = observing();
+        let mut epoch = 0;
+        match change {
+            0 => s.writer = None,
+            1 => s.input.generation += 1,
+            2 => b.grants[0].screen = true,
+            3 => b.grants[0].history = false,
+            4 => epoch += 1,
+            5 => s.session_id = session(2).session_id,
+            6 => b.bridge_id = bridge(2).bridge_id,
+            7 => s.input.in_flight = true,
+            _ => s.input.uncertain = true,
+        }
+        assert!(f.model.verified(&s, &[b], epoch, f.now).is_none());
+        assert!(f.model.pending.is_none());
+    }
+}
+
+#[test]
+fn cancellation_timeout_disconnect_and_shrink_also_stop_a_pending_check() {
+    for cause in 0..7 {
+        let mut f = Fixture::give_dialog();
+        f.press(Char('y'));
+        match cause {
+            0 => {
+                f.press(Esc);
+            }
+            1 => {
+                f.press(Char('n'));
+            }
+            2 => {
+                f.press(Right);
+            }
+            3 => {
+                f.model.offline();
+            }
+            4 => {
+                f.draw(60, 15);
+                f.draw(96, 24);
+            }
+            5 => {
+                f.now += Duration::from_secs(10);
+            }
+            _ => {
+                f.event(Event::Resize(71, 18));
+            }
+        }
+        let (s, b) = observing();
+        assert!(f.model.verified(&s, &[b], 0, f.now).is_none());
+        assert!(f.model.pending.is_none());
+        assert_eq!(f.press(Char('y')), Effect::Ignore);
+    }
+    let mut f = Fixture::give_dialog();
+    f.now += Duration::from_secs(10);
+    f.press(Char('y'));
+    assert!(f.draw(72, 18).contains("Confirmation expired"));
+}
+
+#[test]
+fn handoff_requires_a_controller_a_grant_and_an_idle_running_session() {
+    let mut f = Fixture::new(Scope::All);
+    for case in 0..6 {
+        let (mut s, mut b) = observing();
+        match case {
+            0 => s.writer = None,
+            1 => s.input.in_flight = true,
+            2 => s.input.uncertain = true,
+            3 => s.state = "exited".into(),
+            4 => (s, b) = shared(),
+            _ => {
+                s.shared = false;
+                b.grants.clear();
+            }
+        }
+        f.refresh(vec![s], vec![b]);
+        f.press(Char('g'));
+        assert!(f.model.pending.is_none());
+    }
+    let (s, b) = observing();
+    f.refresh(vec![s], vec![b]);
+    f.press(Char('s'));
+    assert!(f.model.pending.is_none());
+    f.press(Char('g'));
+    f.draw(72, 18);
+    f.now += Duration::from_millis(1);
+    f.press(Char('y'));
+    let (s, _) = observing();
+    assert!(f.model.verified(&s, &[], 0, f.now).is_none());
+}
+
+#[test]
+fn takeover_interrupts_checks_and_never_reports_success_from_a_keypress() {
+    let mut f = Fixture::give_dialog();
+    f.press(Char('y'));
+    let id = session(1).session_id;
+    assert_eq!(f.press(Char('t')), Effect::Take(id.clone()));
+    assert!(f.model.pending.is_none());
+    f.model.begin(Action::Take(id.clone()));
+    assert_eq!(f.press(Char('t')), Effect::Ignore);
+    f.model.completed(Outcome::Accepted);
+    assert!(!f.draw(72, 18).contains("Human control confirmed"));
+    let (s, b) = shared();
+    f.refresh(vec![s], vec![b, bridge(2)]);
+    assert!(f.draw(72, 18).contains("Bridge still holds input"));
+    f.press(Right);
+    f.draw(60, 15);
+    assert_eq!(f.press(Char('t')), Effect::Take(id));
 }

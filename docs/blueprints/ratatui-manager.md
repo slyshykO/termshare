@@ -233,8 +233,12 @@ In a separate Linux smoke test, the operator monitored a physical UART at 115200
 
 ### M3 — Add verified owner actions
 
-- [ ] Map `s`, `g`, `t` and `r` to typed IPC. Implement timed confirmations, fresh target checks, pending-operation feedback and recovery from uncertain replies.
-- [ ] Exercise duplicate labels, a disconnected bridge, bridge replacement, double confirmation, expiry, an attempted detached handoff and immediate takeover during a pending dialog.
+- [x] Map `s`, `g`, `t` and `r` to typed IPC. Implement timed confirmations, fresh target checks, pending-operation feedback and recovery from uncertain replies.
+- [x] Exercise duplicate labels, a disconnected bridge, bridge replacement, double confirmation, expiry, an attempted detached handoff and immediate takeover during a pending dialog.
+
+**M3 verification.** On Linux, the nested PTY test exercised all four actions against a disposable daemon. It checked grant flags, a 15-second turn, cancellation on resize and takeover during a revoke dialog. A scripted Unix owner endpoint dropped a handoff reply, stalled a refresh and delayed a second handoff reply past takeover. The panel refreshed without resubmitting and reported the observed holder. All 41 application unit tests and the detached, interactive and MCP integration tests passed. Windows GNU passed an all-targets compile check. Native Windows and macOS tests remain outstanding.
+
+On a physical UART, the MCP bridge verified that a future-only grant started at the current transcript end with screen access disabled. The bridge then ran commands during two separately granted keyboard turns and read the device responses. Takeover and revocation were tested only with the PTY fixture.
 
 **Exit criterion.** A user can share, give, take and revoke from the standalone panel. Repeated keys or a lost reply cannot trigger automatic re-submission.
 

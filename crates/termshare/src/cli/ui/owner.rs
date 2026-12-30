@@ -1,4 +1,4 @@
-//! One read-only exchange at a time. Each job owns its stream until both
+//! One snapshot exchange at a time. Each job owns its stream until both
 //! replies arrive, so a timeout or a closed panel discards the stream too.
 use std::time::{Duration, Instant};
 
@@ -8,10 +8,13 @@ use tokio::{
     time::{sleep_until, timeout},
 };
 
-use super::model::Scope;
+use super::{
+    access::{Action, Intent, Outcome, Pending},
+    model::Scope,
+};
 use crate::ipc::{
-    client::Client,
-    wire::{BridgeInfo, Info, Owner},
+    client::{Client, Rejected},
+    wire::{BridgeInfo, Info, InputStatus, Owner},
 };
 
 const PERIOD: Duration = Duration::from_secs(1);
@@ -22,6 +25,7 @@ pub struct Snapshot {
     pub sessions: Vec<Info>,
     pub bridges: Vec<BridgeInfo>,
     pub observed: Instant,
+    pub check: Option<u64>,
 }
 
 impl Snapshot {
@@ -53,6 +57,7 @@ async fn fetch(client: Option<Client>, scope: Scope) -> Result<(Client, Snapshot
             sessions,
             bridges,
             observed: Instant::now(),
+            check: None,
         },
     ))
 }
@@ -87,26 +92,63 @@ impl Reader {
         }
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.id.epoch
+    }
+
+    pub fn take_client(&mut self) -> Option<Client> {
+        self.client.take()
+    }
+
+    pub fn refresh_now(&mut self) {
+        self.due = Instant::now();
+    }
+
+    pub fn restart(&mut self) {
+        // Never accept a snapshot started before a mutation, or reuse a
+        // stream with a pending reply. Dropping JoinSet aborts its job.
+        self.job = JoinSet::new();
+        self.client = None;
+        self.due = Instant::now();
+        self.backoff = PERIOD;
+    }
+
     // Safe to select against keyboard events. The job survives a cancelled
     // join_next, and we schedule only the next refresh, never missed ticks.
-    pub async fn next(&mut self, scope: &Scope) -> Result<Option<Snapshot>> {
+    pub async fn next(
+        &mut self,
+        scope: &Scope,
+        check: Option<&Pending>,
+    ) -> Result<Option<Snapshot>> {
         loop {
             if self.job.is_empty() {
-                sleep_until(self.due.into()).await;
+                if check.is_none() {
+                    sleep_until(self.due.into()).await;
+                }
                 let client = self.client.take();
                 if client.is_none() {
                     self.id.epoch += 1;
                 }
                 self.id.number += 1;
                 let id = self.id;
-                let scope = scope.clone();
+                let scope = match check {
+                    Some(p) => Scope::Attached {
+                        session_id: p.target.session_id.clone(),
+                    },
+                    None => scope.clone(),
+                };
+                let check = check.and_then(|p| p.check_id);
                 self.job.spawn(async move {
-                    let result = timeout(REFRESH_TIMEOUT, fetch(client, scope)).await;
+                    let result = timeout(REFRESH_TIMEOUT, fetch(client, scope))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(|(client, mut snapshot)| {
+                            snapshot.check = check;
+                            (client, snapshot)
+                        });
                     // Keep owner errors and credentials out of terminal output.
-                    Reply {
-                        id,
-                        result: result.ok().and_then(Result::ok),
-                    }
+                    Reply { id, result }
                 });
             }
             let reply = self
@@ -130,6 +172,63 @@ impl Reader {
     }
 }
 
+impl Action {
+    fn operation(self) -> Owner {
+        match self {
+            Self::Take(session_id) => Owner::Take { session_id },
+            Self::Confirmed(intent, target, _) => {
+                let session_id = target.session_id;
+                let bridge_id = target.bridge_id;
+                match intent {
+                    Intent::Share => Owner::Share {
+                        session_id,
+                        bridge_id,
+                        history: false,
+                        screen: false,
+                    },
+                    Intent::Give(seconds) => Owner::Give {
+                        session_id,
+                        bridge_id,
+                        ttl_ms: u64::from(seconds) * 1000,
+                        allow_detached: false,
+                    },
+                    Intent::Revoke => Owner::Revoke {
+                        session_id,
+                        bridge_id,
+                    },
+                }
+            }
+        }
+    }
+}
+
+// Called once per decision. Only takeover establishes a separate connection.
+pub async fn submit(client: Option<Client>, action: Action) -> Outcome {
+    let mut client = match (client, &action) {
+        (Some(client), Action::Confirmed(_, _, deadline)) if Instant::now() < *deadline => client,
+        (None, Action::Take(_)) => match Client::connect().await {
+            Ok(client) => client,
+            Err(_) => return Outcome::NotSent,
+        },
+        _ => return Outcome::NotSent,
+    };
+    let operation = action.operation();
+    let result = if matches!(operation, Owner::Give { .. }) {
+        client
+            .call::<()>(operation)
+            .await
+            .map(|_| InputStatus::default())
+    } else {
+        client.call::<InputStatus>(operation).await
+    };
+    match result {
+        Ok(status) if status.in_flight || status.uncertain => Outcome::UnresolvedWrite,
+        Ok(_) => Outcome::Accepted,
+        Err(e) if e.is::<Rejected>() => Outcome::Rejected,
+        Err(_) => Outcome::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,11 +246,11 @@ mod tests {
                 Reply { id, result: None }
             });
             // Simulate a keyboard event winning select while the read is pending.
-            assert!(reader.next(&Scope::All).now_or_never().is_none());
+            assert!(reader.next(&Scope::All, None).now_or_never().is_none());
             assert_eq!(reader.job.len(), 1);
             let start = Instant::now();
             send.send(()).unwrap();
-            assert!(reader.next(&Scope::All).await.unwrap().is_none());
+            assert!(reader.next(&Scope::All, None).await.unwrap().is_none());
             let expected = Duration::from_secs(delay);
             assert!(reader.due >= start + expected);
             assert!(reader.due <= Instant::now() + expected);

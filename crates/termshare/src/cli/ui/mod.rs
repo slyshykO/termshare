@@ -1,4 +1,5 @@
 //! Local manager input. The outer console remains the only event reader.
+mod access;
 mod model;
 mod owner;
 mod view;
@@ -8,11 +9,12 @@ mod tests;
 
 use std::{
     io::{self, IsTerminal},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use ratatui::{
     Terminal,
     backend::{Backend, CrosstermBackend},
@@ -20,7 +22,8 @@ use ratatui::{
 use tokio::time::sleep_until;
 
 use super::console::{self, Console};
-use model::{Connection, Model, Scope};
+use access::{Action, Intent, Outcome};
+use model::{Model, Scope};
 use view::{Focus, ViewState};
 
 pub(super) async fn run() -> Result<()> {
@@ -45,27 +48,86 @@ async fn show(console: &mut Console, scope: Scope) -> Result<()> {
     let mut reader = owner::Reader::new();
     let mut model = Model::new(scope, Instant::now());
     let mut view = ViewState::default();
+    // At most one verified operation and one independent takeover can
+    // overlap. Neither waits for a slow background refresh.
+    let mut writes = FuturesUnordered::new();
+    let mut prior = None;
     let mut redraw = true;
     let mut countdown = None;
     loop {
         if redraw {
             let now = Instant::now();
+            model.validate(now);
             terminal.draw(|frame| view::render(frame, &model, &mut view, now))?;
+            model.after_draw(view.small, Instant::now());
             countdown = model.next_countdown(now);
+            if let Some(p) = &model.pending {
+                let tick = p.deadline.min(now + Duration::from_secs(1));
+                countdown = Some(countdown.map_or(tick, |at| at.min(tick)));
+            }
         }
+        let check = model.pending.as_ref().filter(|p| p.check_id.is_some());
         redraw = tokio::select! {
+            biased;
+            Some(outcome) = writes.next(), if !writes.is_empty() => {
+                if writes.is_empty() {
+                    // A takeover racing an already dispatched grant must
+                    // reconcile both replies before inspecting the holder.
+                    let result = match (prior.take(), outcome) {
+                        (None, result) => result,
+                        (Some(Outcome::Accepted), Outcome::Accepted) => Outcome::Accepted,
+                        (Some(Outcome::UnresolvedWrite), _) | (_, Outcome::UnresolvedWrite) => Outcome::UnresolvedWrite,
+                        _ => Outcome::Unknown,
+                    };
+                    model.completed(result);
+                    reader.restart();
+                } else {
+                    prior = Some(outcome);
+                }
+                true
+            }
             event = console.events.recv() => {
-                let (_, event) = event.context("terminal input stopped")?;
-                match update(&mut model, &mut view, &event?) {
+                let (captured, event) = event.context("terminal input stopped")?;
+                match update(&mut model, &mut view, &event?, captured, Instant::now()) {
                     Effect::Close => return Ok(()),
                     Effect::Ignore => false,
                     Effect::Redraw => true,
+                    Effect::Take(id) => {
+                        let action = Action::Take(id);
+                        reader.restart();
+                        writes.push(owner::submit(None, action.clone()));
+                        model.begin(action);
+                        true
+                    }
                 }
             }
-            result = reader.next(&model.scope) => {
+            result = reader.next(&model.scope, check), if writes.is_empty() => {
                 match result? {
-                    Some(snapshot) => model.refresh(snapshot.sessions, snapshot.bridges, snapshot.observed),
-                    None => model.connection = Connection::Offline,
+                    Some(snapshot) if snapshot.check.is_some() => {
+                        // An earlier dialog may have been cancelled during the read.
+                        if check.is_some_and(|p| p.check_id == snapshot.check) {
+                            let size = terminal.size()?;
+                            if view::too_small(size.width, size.height) {
+                                model.cancel("Terminal too small. No change sent.");
+                            } else if let [session] = snapshot.sessions.as_slice() {
+                                let action = model.verified(
+                                    session, &snapshot.bridges, reader.epoch(), Instant::now()
+                                );
+                                if let Some(action) = action {
+                                    writes.push(owner::submit(reader.take_client(), action.clone()));
+                                    model.begin(action);
+                                }
+                            } else {
+                                model.cancel("Session unavailable. No change sent.");
+                            }
+                        }
+                        if writes.is_empty() { reader.refresh_now(); }
+                    }
+                    Some(snapshot) => {
+                        model.epoch = reader.epoch();
+                        model.refresh(snapshot.sessions, snapshot.bridges, snapshot.observed);
+                    }
+                    None => model.offline(),
                 }
                 true
             }
@@ -79,12 +141,22 @@ enum Effect {
     Ignore,
     Redraw,
     Close,
+    Take(String),
 }
 
-fn update(model: &mut Model, view: &mut ViewState, event: &Event) -> Effect {
+fn update(
+    model: &mut Model,
+    view: &mut ViewState,
+    event: &Event,
+    captured: Instant,
+    now: Instant,
+) -> Effect {
     use KeyCode::*;
     let Event::Key(key) = event else {
-        return if matches!(event, Event::Resize(..)) {
+        return if let Event::Resize(w, h) = event {
+            if view::too_small(*w, *h) {
+                model.cancel("Terminal too small. No change sent.");
+            }
             Effect::Redraw
         } else {
             Effect::Ignore
@@ -98,17 +170,52 @@ fn update(model: &mut Model, view: &mut ViewState, event: &Event) -> Effect {
         return Effect::Ignore;
     }
 
+    let had_dialog = model.pending.is_some();
+    model.validate(now);
+    if key.code == Char('t') {
+        model.help = false;
+        model.cancel("Cancelled.");
+        if matches!(model.busy, Some(Action::Take(_))) && model.outcome.is_none() {
+            return Effect::Ignore;
+        }
+        if let Some(s) = model.selected_session() {
+            return Effect::Take(s.session_id.clone());
+        }
+        model.notice = Some("Select a session before taking input.");
+        return Effect::Redraw;
+    }
+    if had_dialog && model.pending.is_none() && key.code != Char('q') {
+        return Effect::Redraw;
+    }
+    if model.pending.is_some() {
+        match key.code {
+            Char('y') => model.confirm(captured, now),
+            Char('n') | Esc => model.cancel("Cancelled. No change sent."),
+            Char('q') => return Effect::Close,
+            Up | Down | Left | Right => model.cancel("Selection changed. No change sent."),
+            _ => return Effect::Ignore,
+        }
+        if model.pending.is_some() || !matches!(key.code, Up | Down | Left | Right) {
+            return Effect::Redraw;
+        }
+    }
     match key.code {
         Char('q') => return Effect::Close,
         Esc if view.small || !model.help => return Effect::Close,
         _ if view.small => return Effect::Ignore,
         Esc | Char('?') => model.help = !model.help,
         _ if model.help => return Effect::Ignore,
+        _ if model.busy.is_some() => return Effect::Ignore,
+        Char('s') => model.propose(Intent::Share, now),
+        Char('g') => model.propose(Intent::Give(model.duration()), now),
+        Char('r') => model.propose(Intent::Revoke, now),
         Up | Down if matches!(model.scope, Scope::All) => {
+            model.notice = None;
             view.focus = Focus::Sessions;
             model.step_session(key.code == Down);
         }
         Left | Right => {
+            model.notice = None;
             view.focus = Focus::Bridges;
             model.step_bridge(key.code == Right);
         }
