@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.4 - 2026-12-30
+
 ### Added
 
 - Press **Ctrl+]** then **m** in a controller to manage MCP access for the current session without detaching. The menu respects `--prefix` and returns to the live screen after a confirmed keyboard handoff.
