@@ -162,9 +162,9 @@ require Git. From the workspace root, run
 
 ```sh
 cargo xtask build
-cargo run --locked -p termshare -- --version
-cargo run --locked -p termshare -- --help
-cargo run --locked -p termshare-serial -- --help
+cargo xtask run -- --version
+cargo xtask run -- --help
+cargo xtask run -p termshare-serial -- --help
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo xtask test
@@ -200,6 +200,7 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 |---|---|
 | `cargo xtask audit` | Check all three lockfiles against RustSec. See [Audit dependencies](#audit-dependencies) for setup. |
 | `cargo xtask build [--release]` | Build the workspace, including both executables. The default profile is debug. |
+| `cargo xtask run [--release] [-p PACKAGE] [-- ARGS...]` | Run `termshare` by default. Select another package with `-p` or `--package`. Pass program arguments after `--`. |
 | `cargo xtask test [--release]` | Test the application and xtask. Release tests use disposable Git repositories and a local-only remote. |
 | `cargo xtask set-version X.Y.Z` | Update the workspace version and [changelog](CHANGELOG.md). **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
 | `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires only the Rust toolchain. |

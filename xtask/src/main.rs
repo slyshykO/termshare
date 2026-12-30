@@ -1,7 +1,7 @@
 //! Host-only tasks. Never contact an SSH host or a board as part of packaging.
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use std::{env, fs, path::Path, process::Command};
+use std::{env, ffi::OsString, fs, path::Path, process::Command};
 
 mod audit;
 mod package;
@@ -14,6 +14,8 @@ enum Task {
     Audit,
     /// Build the Termshare workspace.
     Build(Profile),
+    /// Run termshare or another workspace package.
+    Run(Run),
     /// Test the workspace and xtask, including releases to a temporary Git remote.
     Test(Profile),
     /// Commit the workspace version and changelog, tag vX.Y.Z, then push main and all local tags.
@@ -48,13 +50,37 @@ struct Profile {
 }
 
 impl Profile {
-    fn run(&self, task: &str, args: &[&str]) -> Result<()> {
+    fn command(&self, task: &str) -> Command {
         let mut command = cargo();
-        command.args([task, "--locked"]).args(args);
+        command.args([task, "--locked"]);
         if self.release {
             command.arg("--release");
         }
-        run(&mut command)
+        command
+    }
+
+    fn run(&self, task: &str, args: &[&str]) -> Result<()> {
+        run(self.command(task).args(args))
+    }
+}
+
+#[derive(clap::Args)]
+struct Run {
+    #[command(flatten)]
+    profile: Profile,
+    /// Package with the binary to run.
+    #[arg(short, long, default_value = "termshare", value_name = "SPEC")]
+    package: String,
+    /// Arguments for the program. Use -- before a leading flag.
+    #[arg(trailing_var_arg = true)]
+    args: Vec<OsString>,
+}
+
+impl Run {
+    fn command(&self) -> Command {
+        let mut command = self.profile.command("run");
+        command.args(["-p", &self.package, "--"]).args(&self.args);
+        command
     }
 }
 
@@ -130,6 +156,16 @@ fn main() -> Result<()> {
     match task {
         Task::Audit => audit::check(run),
         Task::Build(profile) => profile.run("build", &["--workspace"]),
+        Task::Run(options) => {
+            let status = options
+                .command()
+                .status()
+                .context("could not launch cargo run")?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            Ok(())
+        }
         Task::Test(profile) => {
             profile.run("test", &["--workspace"])?;
             profile.run(
@@ -153,6 +189,60 @@ fn main() -> Result<()> {
                 "specify a fixture port"
             );
             mcp(&["--rp2040-zero", &port], wsl)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_args(args: &[&str]) -> Vec<OsString> {
+        let Task::Run(options) =
+            Task::parse_from(["xtask", "run"].into_iter().chain(args.iter().copied()))
+        else {
+            unreachable!()
+        };
+        options.command().get_args().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn run_defaults_to_termshare_and_preserves_program_arguments() {
+        assert_eq!(run_args(&[]), ["run", "--locked", "-p", "termshare", "--"]);
+        let args = [
+            "run",
+            "--name",
+            "board",
+            "--",
+            "my program",
+            "",
+            "--release",
+            "-p",
+        ];
+        let mut expected = vec!["run", "--locked", "-p", "termshare", "--"];
+        expected.extend(args);
+        assert_eq!(run_args(&args), expected);
+        assert_eq!(
+            run_args(&["--", "--help"]),
+            ["run", "--locked", "-p", "termshare", "--", "--help"]
+        );
+    }
+
+    #[test]
+    fn run_accepts_both_package_flags_and_release() {
+        for flag in ["-p", "--package"] {
+            assert_eq!(
+                run_args(&[flag, "termshare-serial", "--release", "--", "--version"]),
+                [
+                    "run",
+                    "--locked",
+                    "--release",
+                    "-p",
+                    "termshare-serial",
+                    "--",
+                    "--version"
+                ]
+            );
         }
     }
 }
