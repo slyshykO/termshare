@@ -227,7 +227,7 @@ The release binary grew from 5,072,336 to 5,072,528 bytes (+192 bytes). The seco
 
 **M2 verification.** The Linux nested PTY test covered offline startup, daemon restart, resize, SIGTERM cleanup, reopening with an existing grant and live changes from another CLI. It checked session and bridge UUIDs, child PID, writer, viewer count, PTY size and grant flags. The first run exposed a cursor query in Ratatui's `Terminal::clear`. Clearing the backend before constructing the terminal fixed startup with the single console reader.
 
-In a separate Linux smoke test, the operator monitored a physical UART at 115200 baud in the panel while an MCP bridge read output and ran shell commands during a timed keyboard turn. The Windows GNU target passed `cargo check`. Native Windows and macOS tests remain outstanding.
+In a separate Linux smoke test, the operator monitored a physical UART at 115200 baud in the panel while an MCP bridge read output and ran shell commands during a timed keyboard turn. The Windows GNU target passed `cargo check`. Native Windows and macOS tests followed in M5.
 
 **Exit criterion.** The operator can run the panel beside an existing UART session and see a second CLI change access within the next refresh.
 
@@ -236,7 +236,7 @@ In a separate Linux smoke test, the operator monitored a physical UART at 115200
 - [x] Map `s`, `g`, `t` and `r` to typed IPC. Implement timed confirmations, fresh target checks, pending-operation feedback and recovery from uncertain replies.
 - [x] Exercise duplicate labels, a disconnected bridge, bridge replacement, double confirmation, expiry, an attempted detached handoff and immediate takeover during a pending dialog.
 
-**M3 verification.** On Linux, the nested PTY test exercised all four actions against a disposable daemon. It checked grant flags, a 15-second turn, cancellation on resize and takeover during a revoke dialog. A scripted Unix owner endpoint dropped a handoff reply, stalled a refresh and delayed a second handoff reply past takeover. The panel refreshed without resubmitting and reported the observed holder. All 41 application unit tests and the detached, interactive and MCP integration tests passed. Windows GNU passed an all-targets compile check. Native Windows and macOS tests remain outstanding.
+**M3 verification.** On Linux, the nested PTY test exercised all four actions against a disposable daemon. It checked grant flags, a 15-second turn, cancellation on resize and takeover during a revoke dialog. A scripted Unix owner endpoint dropped a handoff reply, stalled a refresh and delayed a second handoff reply past takeover. The panel refreshed without resubmitting and reported the observed holder. All 41 application unit tests and the detached, interactive and MCP integration tests passed. Windows GNU passed an all-targets compile check. Native Windows and macOS tests followed in M5.
 
 On a physical UART, the MCP bridge verified that a future-only grant started at the current transcript end with screen access disabled. The bridge then ran commands during two separately granted keyboard turns and read the device responses. Takeover and revocation were tested only with the PTY fixture.
 
@@ -250,18 +250,20 @@ On a physical UART, the MCP bridge verified that a future-only grant started at 
 
 **M4 verification.** Linux nested PTYs exercised the default and custom prefixes, view-only rejection, a verified handoff with automatic return, takeover, resize, controller loss, child exit and normal detach. The fixture retained its PID and received the expected first byte. The viewer, transcript and MCP screen and output reads contained no manager text.
 
-A scripted Unix endpoint verified the original attachment ID through takeover, resync and detach. It streamed over 3 MB while an owner refresh stalled, then dropped the management connection. The controller discarded pre-ack data and buffered input, restored a multipart snapshot, rejected a late diff and timed out on an incomplete snapshot. Windows GNU passed an all-targets compile check. Native Windows, macOS and physical UART checks remain outstanding for M4.
+A scripted Unix endpoint verified the original attachment ID through takeover, resync and detach. It streamed over 3 MB while an owner refresh stalled, then dropped the management connection. The controller discarded pre-ack data and buffered input, restored a multipart snapshot, rejected a late diff and timed out on an incomplete snapshot. Windows GNU passed an all-targets compile check. Native Windows and macOS tests followed in M5. The physical UART check remains open.
 
 **Exit criterion.** Open the menu in a live session, grant input, observe the same session immediately, reclaim input and detach normally. The child PID and attachment identity remain unchanged while the menu is open.
 
 ### M5 — Verify the release and document it
 
 - [x] Run the section 9 commands on Linux and review the release size delta.
-- [ ] Verify the hosted native CI matrix on Ubuntu, Windows and macOS for the candidate revision.
+- [x] Verify the hosted native CI matrix on Ubuntu, Windows and macOS for the candidate revision.
 - [x] Update `README.md`, `docs/usage.md` and relevant release checks. Document key bindings, privacy boundaries, offline handling, unknown outcomes and how to recover with the CLI.
 - [x] Record which tests ran on Windows, Linux and macOS, and which used real serial hardware. Keep untested combinations explicit.
 
-**M5 verification.** See the [release matrix and size comparison](../release-checks.md#session-manager-verification-m5). The local Linux checks passed, including the two-panel shell smoke test in `tests/mcp/manager.rs`, the private SSH fixture and a virtual serial port with the extracted executables. The clean Linux application grew by 389,272 bytes (7.67%) from M0. Cross-compilation covered Windows x64 and macOS ARM64. Native Windows and macOS execution remains unverified. The opt-in board test now checks the menu with the byte probe armed and compares ping counters. No physical board was used for M5.
+**M5 verification.** [GitHub Actions run 52804031667](https://github.com/slyshykO/termshare/actions/runs/52804031667) passed for `8d5469c` on Ubuntu x64, Windows x64 and macOS ARM64. All three native jobs passed the test suite, extracted archive checks and PTY cleanup. The RP2040-Zero firmware job also passed. No physical board was used for M5.
+
+The local Linux checks included the two-panel shell smoke test in `tests/mcp/manager.rs`, the private SSH fixture and a virtual serial port with the extracted executables. The clean Linux application grew by 389,272 bytes (7.67%) from M0. See the [release matrix and size comparison](../release-checks.md#session-manager-verification-m5).
 
 **Exit criterion.** Existing CLI and MCP tests remain green. Evidence for each tested platform is recorded. A missing board is reported separately from software test results.
 

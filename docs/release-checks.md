@@ -4,17 +4,19 @@ The [native CI runs](https://github.com/slyshykO/termshare/actions/workflows/ci.
 
 ## Session manager verification (M5)
 
-The 2026-12-30 checks used application revision `9a2a1df` and Rust 1.101.0.
-The M5 working tree adds tests and documentation. The native CI workflow
-runs on branch pushes and pull requests. Check the exact head SHA before
-using a runner result to qualify a build.
+[GitHub Actions run 52804031667](https://github.com/slyshykO/termshare/actions/runs/52804031667)
+passed all four jobs for [`8d5469c`](https://github.com/slyshykO/termshare/commit/8d5469c561b9711079a32b61fb33dc76780ca9df).
+Each native job passed formatting, Clippy, the fixture build, `xtask test`
+and `xtask check-release`, including extracted archive tests and PTY cleanup.
+All three uploaded native packages. The local Linux measurements below used
+Rust 1.101.0 on 2026-12-30.
 
 | Target | Evidence | Remaining checks |
 | --- | --- | --- |
-| Ubuntu 24.04.5, x86-64 | Local Linux CI commands passed, including formatting, Clippy, the fixture build, `cargo +stable xtask test` and `cargo +stable xtask check-release`. The private OpenSSH client/server test also passed. | Hosted Ubuntu job for the candidate. Physical serial hardware is separate. |
-| Windows x64 | GNU cross-build of the application and all-targets compile check from Linux passed. | Native Windows CI, ConPTY behavior, Windows Terminal closure, WSL interop and physical serial checks. |
-| macOS ARM64 | All-targets compile check of the application from Linux passed. | Native macOS CI, interactive PTY behavior and physical `/dev/cu.*` checks. Intel macOS was untested. |
-| RP2040-Zero | All three firmware host tests, formatting, release Clippy and the locked Thumbv6-M firmware build passed. | No dedicated board was available. The physical next-byte, counter and port-reuse checks remain open. |
+| [Ubuntu x64](https://github.com/slyshykO/termshare/actions/runs/52804031667/job/163448562965) | Native CI passed. Local checks on Ubuntu 24.04.5 also passed, including the private OpenSSH fixture. | Physical serial hardware. |
+| [Windows x64](https://github.com/slyshykO/termshare/actions/runs/52804031667/job/163448562579) | Native CI passed, including the ConPTY tests. | Manual Windows Terminal closure, WSL interop and physical serial checks. |
+| [macOS ARM64](https://github.com/slyshykO/termshare/actions/runs/52804031667/job/163448562584) | Native CI passed, including the interactive PTY tests. | Intel macOS and physical `/dev/cu.*` checks. |
+| [RP2040-Zero](https://github.com/slyshykO/termshare/actions/runs/52804031667/job/163448562263) | Firmware host tests, formatting, release Clippy and the locked Thumbv6-M firmware build passed. | No dedicated board was available. The physical next-byte, counter and port-reuse checks remain open. |
 
 ### What the Linux checks established
 
