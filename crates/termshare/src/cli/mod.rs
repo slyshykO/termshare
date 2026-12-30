@@ -4,10 +4,6 @@ mod attach;
 mod console;
 mod control;
 mod doctor;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "M2 adds the live manager entry point")
-)]
 mod ui;
 
 use std::path::PathBuf;
@@ -26,6 +22,8 @@ enum Command {
     /// Manage the per-user daemon.
     #[command(subcommand)]
     Daemon(Daemon),
+    /// View live sessions and MCP bridge access in a read-only terminal panel.
+    Ui,
     /// Create a private session and attach unless detached.
     Run {
         #[arg(long, value_parser = name)]

@@ -1,5 +1,5 @@
 //! Exercise the real CLI in a second PTY. No desktop terminal is required.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use crossterm::terminal;
 #[path = "common/client.rs"]
 mod client;
@@ -75,6 +75,94 @@ impl Drop for Daemon {
     }
 }
 
+fn offline_manager(test: &Daemon) -> Result<()> {
+    let redirected = Command::new(EXE)
+        .env("TERMSHARE_RUNTIME_DIR", test.0.path().join("runtime"))
+        .arg("ui")
+        .output()?;
+    ensure!(!redirected.status.success() && redirected.stdout.is_empty());
+    ensure!(String::from_utf8_lossy(&redirected.stderr).contains("interactive terminal"));
+    let mut panel = Client::open(test.0.path(), &["ui"])?;
+    panel.wait("termshare daemon start")?;
+    ensure!(test.cli(&["daemon", "status"]).is_err());
+    test.cli(&["daemon", "start"])?;
+    panel.wait("No sessions")?;
+    test.cli(&["daemon", "stop"])?;
+    panel.wait("STALE")?;
+    test.cli(&["daemon", "start"])?;
+    panel.wait("Daemon online")?;
+    panel.input.write_all(b"q")?;
+    panel.finish(true)
+}
+
+fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
+    let before = test.info()?;
+    let session_id = before["session_id"]
+        .as_str()
+        .context("missing session ID")?;
+    ensure!(before["viewers"] == 2 && before["writer"] == "human");
+    let grants = || -> Result<Value> {
+        let agents: Vec<Value> = serde_json::from_str(&test.cli(&["agents", "--json"])?)?;
+        let agent = agents
+            .into_iter()
+            .find(|b| b["bridge_id"] == bridge_id)
+            .context("missing test bridge")?;
+        Ok(agent["grants"].clone())
+    };
+    ensure!(grants()? == serde_json::json!([]));
+    let mut panel = Client::open(test.0.path(), &["ui"])?;
+    panel.wait(session_id)?;
+    panel.wait(bridge_id)?;
+    panel.wait("None")?;
+    panel.resize(60, 15)?;
+    panel.wait("Resize to at least")?;
+    panel.resize(96, 24)?;
+    panel.wait("Viewers")?;
+    panel.input.write_all(b"sy?")?;
+    panel.wait("Manager help")?;
+    ensure!(test.info()? == before && grants()? == serde_json::json!([]));
+    panel.input.write_all(b"?")?;
+    test.cli(&["share", session_id, bridge_id, "--history", "--screen"])?;
+    panel.wait("Observe")?;
+    panel.wait("yes")?;
+    let shared = grants()?;
+    ensure!(
+        shared[0]["session_id"] == session_id
+            && shared[0]["history"] == true
+            && shared[0]["screen"] == true
+    );
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process};
+        let pid = panel.child.process_id().context("missing panel PID")?;
+        kill_process(
+            Pid::from_raw(pid as i32).context("invalid panel PID")?,
+            Signal::TERM,
+        )?;
+    }
+    #[cfg(windows)]
+    panel.input.write_all(b"q")?;
+    panel.finish(true)?;
+
+    // Reopen with an existing, broader grant. Both flags must survive.
+    let mut panel = Client::open(test.0.path(), &["ui"])?;
+    panel.wait(bridge_id)?;
+    panel.wait("Observe")?;
+    panel.input.write_all(b"rygy]")?;
+    panel.wait("turn 120s")?;
+    ensure!(grants()? == shared && test.info()?["writer"] == "human");
+    test.cli(&["give", session_id, bridge_id, "--for", "30s"])?;
+    panel.wait("Input")?;
+    panel.input.write_all(b"tq")?;
+    panel.finish(true)?;
+    let after = test.info()?;
+    for field in ["session_id", "pid", "viewers", "cols", "rows"] {
+        ensure!(before[field] == after[field], "manager changed {field}");
+    }
+    ensure!(after["input"]["holder"] == bridge_id && after["writer"] == bridge_id);
+    Ok(())
+}
+
 // A raw-mode fixture can read ETX even when Windows disables Ctrl+C
 // handling for a whole process group. Check a real console command too.
 #[cfg(windows)]
@@ -101,7 +189,7 @@ fn main() -> Result<()> {
         return fixture();
     }
     let test = Daemon(tempfile::tempdir()?);
-    test.cli(&["daemon", "start"])?;
+    offline_manager(&test)?;
     let executable = env::current_exe()?;
     let mut owner = Client::open(
         test.0.path(),
@@ -147,8 +235,7 @@ fn main() -> Result<()> {
         ensure!(start.elapsed() < TIMEOUT, "MCP connection timed out");
         thread::sleep(Duration::from_millis(25));
     };
-    test.cli(&["share", "fixture", &bridge_id])?;
-    test.cli(&["give", "fixture", &bridge_id, "--for", "30s"])?;
+    live_manager(&test, &bridge_id)?;
     owner.wait("AGENT")?;
     owner.input.write_all(b"x")?;
     owner.wait("Key ignored")?;
@@ -211,6 +298,8 @@ fn main() -> Result<()> {
     test.wait(|i| i["viewers"] == 0 && i["state"] == "exited")?;
     #[cfg(windows)]
     interrupt_ping(&test)?;
-    println!("M3 passed: real PTY control, view, resize, detach, crash, reattach and exit");
+    println!(
+        "Passed: real PTY control, view, standalone manager, resize, detach, crash, reattach and exit"
+    );
     Ok(())
 }

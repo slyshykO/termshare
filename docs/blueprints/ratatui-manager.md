@@ -53,11 +53,12 @@ Construct the [Ratatui terminal](https://docs.rs/ratatui/0.30.2/ratatui/struct.T
 
 ```rust
 // Illustrative setup inside a manager view. Console is already active.
-use ratatui::{Terminal, backend::CrosstermBackend};
+use ratatui::{Terminal, backend::{Backend, CrosstermBackend}};
 
-let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
-terminal.clear()?; // Remove the previous screen on entry, including untouched cells.
-terminal.draw(|frame| render(frame, &model, &mut view_state))?;
+let mut backend = CrosstermBackend::new(std::io::stdout());
+backend.clear()?; // Terminal::clear would query the cursor and compete with Console.events.
+let mut terminal = Terminal::new(backend)?;
+terminal.draw(|frame| render(frame, &model, &mut view_state, now))?;
 ```
 
 Use `terminal.draw` for a complete logical frame when the view changes. Let Ratatui compute which cells need writing. Keep the same terminal object throughout one visit to the manager. Drop it before the existing PTY renderer resumes. A fresh visit must invalidate any old screen cache.
@@ -220,9 +221,13 @@ The release binary grew from 5,072,336 to 5,072,528 bytes (+192 bytes). The seco
 
 ### M2 — Connect the standalone owner client
 
-- [ ] Add `termshare ui`, reuse console setup and implement the bounded refresh loop.
-- [ ] Display live grants, history/screen flags, agent holder, countdown, uncertain writes and offline recovery. Keep mutation keys disabled until M3.
-- [ ] Test that opening the manager does not change controller ownership, viewer count, PTY size or grants.
+- [x] Add `termshare ui`, reuse console setup and implement the bounded refresh loop.
+- [x] Display live grants, history/screen flags, agent holder, countdown, uncertain writes and offline recovery. Keep mutation keys disabled until M3.
+- [x] Test that opening the manager does not change controller ownership, viewer count, PTY size or grants.
+
+**M2 verification.** The Linux nested PTY test covered offline startup, daemon restart, resize, SIGTERM cleanup, reopening with an existing grant and live changes from another CLI. It checked session and bridge UUIDs, child PID, writer, viewer count, PTY size and grant flags. The first run exposed a cursor query in Ratatui's `Terminal::clear`. Clearing the backend before constructing the terminal fixed startup with the single console reader.
+
+In a separate Linux smoke test, the operator monitored a physical UART at 115200 baud in the panel while an MCP bridge read output and ran shell commands during a timed keyboard turn. The Windows GNU target passed `cargo check`. Native Windows and macOS tests remain outstanding.
 
 **Exit criterion.** The operator can run the panel beside an existing UART session and see a second CLI change access within the next refresh.
 

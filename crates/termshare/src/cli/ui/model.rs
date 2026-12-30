@@ -3,9 +3,13 @@ use std::time::{Duration, Instant};
 
 use crate::ipc::wire::{BridgeInfo, GrantInfo, Info};
 
+#[derive(Clone)]
 pub enum Scope {
     All,
-    Attached { session_id: String },
+    #[cfg_attr(not(test), expect(dead_code, reason = "M4 adds the controller menu"))]
+    Attached {
+        session_id: String,
+    },
 }
 
 #[derive(PartialEq, Eq)]
@@ -131,6 +135,28 @@ impl Model {
     pub fn seconds_left(&self, duration: Duration, now: Instant) -> u64 {
         let left = duration.saturating_sub(now.saturating_duration_since(self.observed));
         left.as_secs() + u64::from(left.subsec_nanos() != 0)
+    }
+
+    // Keep visible timers moving even while the next owner call is slow.
+    pub fn next_countdown(&self, now: Instant) -> Option<Instant> {
+        let sessions = self
+            .sessions
+            .iter()
+            .filter(|s| s.input.holder.is_some())
+            .map(|s| Duration::from_secs(s.input.remaining_secs));
+        let selected = self.selected_session();
+        let bridges = self
+            .bridges
+            .iter()
+            .filter_map(|b| Some(Duration::from_millis(grant(b, selected?)?.remaining_ms?)));
+        sessions
+            .chain(bridges)
+            .filter_map(|duration| {
+                let seconds = self.seconds_left(duration, now).checked_sub(1)?;
+                self.observed
+                    .checked_add(duration - Duration::from_secs(seconds))
+            })
+            .min()
     }
 
     // List and Agents are separate observations. Do not infer revocation or

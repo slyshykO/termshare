@@ -51,7 +51,7 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
     let mut sequence = 0u64;
     let mut deadline = Instant::now();
     // Install signal handlers synchronously *before* changing the terminal.
-    let interrupt = interrupt()?;
+    let interrupt = console::interrupt()?;
     tokio::pin!(interrupt);
     let mut accept_from = std::time::Instant::now();
     let mut console = Console::enter()?;
@@ -209,36 +209,6 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
         deadline = Instant::now() + CALL_TIMEOUT;
         outstanding = Some((id, kind));
     }
-}
-
-#[cfg(unix)]
-fn interrupt() -> Result<impl Future<Output = ()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut hup = signal(SignalKind::hangup())?;
-    let mut term = signal(SignalKind::terminate())?;
-    let mut int = signal(SignalKind::interrupt())?;
-    Ok(async move {
-        tokio::select! {
-            _ = hup.recv() => (),
-            _ = term.recv() => (),
-            _ = int.recv() => (),
-        }
-    })
-}
-
-#[cfg(windows)]
-fn interrupt() -> Result<impl Future<Output = ()>> {
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-    let mut brk = ctrl_break()?;
-    let mut close = ctrl_close()?;
-    let mut int = ctrl_c()?;
-    Ok(async move {
-        tokio::select! {
-            _ = brk.recv() => (),
-            _ = close.recv() => (),
-            _ = int.recv() => (),
-        }
-    })
 }
 
 struct Local {

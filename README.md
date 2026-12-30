@@ -107,6 +107,8 @@ termshare-serial --find --serial TS-RP2040-TEST
 
 ## Share a session with an MCP client
 
+Run `termshare ui` in a separate terminal to inspect live sessions, MCP grants and keyboard turns. Use Up/Down to select a session and Left/Right to select a bridge. Compare the full bridge UUID with the one from `list_sessions`. The panel is read-only and marks cached data as stale while reconnecting. Press `?` for help or `q` to close the panel.
+
 For Claude Code, follow the [Claude Code MCP setup guide](docs/claude-code.md).
 
 Start a session as above. Configure the client to launch `termshare mcp --label codex` over stdio. With the executable on PATH, the Codex CLI registration command is

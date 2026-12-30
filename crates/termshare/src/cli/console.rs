@@ -28,6 +28,36 @@ pub fn size() -> Result<(u16, u16)> {
     viewport(cols, rows)
 }
 
+#[cfg(unix)]
+pub fn interrupt() -> Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hup = signal(SignalKind::hangup())?;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = hup.recv() => (),
+            _ = term.recv() => (),
+            _ = int.recv() => (),
+        }
+    })
+}
+
+#[cfg(windows)]
+pub fn interrupt() -> Result<impl Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    let mut brk = ctrl_break()?;
+    let mut close = ctrl_close()?;
+    let mut int = ctrl_c()?;
+    Ok(async move {
+        tokio::select! {
+            _ = brk.recv() => (),
+            _ = close.recv() => (),
+            _ = int.recv() => (),
+        }
+    })
+}
+
 pub struct Console {
     pub events: mpsc::Receiver<(std::time::Instant, io::Result<Event>)>,
     #[cfg(windows)]

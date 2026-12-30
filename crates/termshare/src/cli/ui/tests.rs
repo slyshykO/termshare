@@ -255,6 +255,20 @@ fn grants_follow_the_session_id_and_expiry_requires_a_new_observation() {
 }
 
 #[test]
+fn countdown_redraws_follow_fractional_leases_even_when_offline() {
+    let mut f = Fixture::new(Scope::All);
+    assert_eq!(f.model.next_countdown(f.now), None);
+    let (s, b) = shared();
+    f.refresh(vec![s], vec![b]);
+    f.model.connection = Connection::Offline;
+    let due = |ms| f.now + Duration::from_millis(ms);
+    assert_eq!(f.model.next_countdown(f.now), Some(due(500)));
+    assert_eq!(f.model.next_countdown(due(500)), Some(due(1000)));
+    assert_eq!(f.model.next_countdown(due(14_500)), Some(due(15_000)));
+    assert_eq!(f.model.next_countdown(due(15_000)), None);
+}
+
+#[test]
 fn a_short_table_leaves_room_for_the_longer_one() {
     let mut f = Fixture::new(Scope::All);
     f.refresh(vec![session(1)], (1..=6).map(bridge).collect());

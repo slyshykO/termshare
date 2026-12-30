@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Run `termshare ui` in a separate terminal to monitor sessions, MCP grants and keyboard turns. The read-only panel keeps your selections by UUID and marks data as stale while reconnecting to the daemon.
+- Run `cargo xtask run` or `cargo x run` to launch `termshare` from the workspace. Use `--release` for an optimized build, `-p` or `--package` to select another package and `--` to pass program arguments.
+
 ## 0.4.3 - 2026-12-29
 
 ### Added
