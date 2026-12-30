@@ -1,6 +1,6 @@
 # MCP improvements for board bring-up
 
-**Implemented for v0.4.0, unreleased.** The [MCP contract](../mcp-v1.md) describes all nine tools, including examples and retry rules.
+**Released in [v0.4.0](../../CHANGELOG.md#040---2026-12-28).** The [MCP contract](../mcp-v1.md) describes all nine tools, including examples and retry rules.
 
 In a UART session, we had to distinguish a saved Codex registration from a live bridge, capture a fast DHCP reply, and watch a Linux boot that went silent after `NET: Registered protocol family 1`. The goal is to handle those cases with fewer client calls while keeping the owner in control.
 
