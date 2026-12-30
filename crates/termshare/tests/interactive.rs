@@ -162,7 +162,7 @@ fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
     panel.resize(96, 24)?;
     panel.wait("Viewers")?;
     panel.input.write_all(b"y]")?;
-    panel.wait("[ ] 120s")?;
+    panel.wait("[ ] 2m")?;
     ensure!(grants()? == shared && test.info()?["writer"] == "human");
     panel.input.write_all(b"[[[g")?;
     panel.wait("Give input for 15s")?;
@@ -213,15 +213,15 @@ fn attached_manager(test: &Daemon, owner: &mut Client, bridge: &str) -> Result<(
     owner.wait(bridge)?;
     owner.wait("Observe")?;
     ensure!(test.info()? == before);
-    owner.input.write_all(b"g")?;
-    owner.wait("Give input for 60s")?;
+    owner.input.write_all(b"[[[g")?;
+    owner.wait("Give input for 3h")?;
     owner.input.write_all(b"y")?;
     // A verified give closes the menu on its own.
     owner.wait("AGENT")?;
     owner.wait("fixture-ready>")?;
     let input = &test.info()?["input"];
     ensure!(input["holder"] == bridge);
-    ensure!((1..=60).contains(&input["remaining_secs"].as_u64().unwrap()));
+    ensure!((10_700..=10_800).contains(&input["remaining_secs"].as_u64().unwrap()));
     owner.input.write_all(b"x")?;
     owner.wait("Key ignored")?;
     owner.input.write_all(b"\x1dm")?;

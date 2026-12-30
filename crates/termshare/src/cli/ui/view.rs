@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, HighlightSpacing, Paragraph, Row, Table, TableState},
 };
 
+use super::super::lease_countdown;
 use super::access::{Intent, Pending};
 use super::model::{Connection, Model, Scope, grant};
 
@@ -72,7 +73,7 @@ fn table(
 
 fn sessions(model: &Model, compact: bool, now: Instant) -> Table<'static> {
     let mut header = vec!["Alias", "Type", "State", "Writer", "Left"];
-    let mut widths = vec![Fill(1), Length(6), Length(8), Length(10), Length(5)];
+    let mut widths = vec![Fill(1), Length(6), Length(8), Length(10), Length(7)];
     if !compact {
         header.push("Viewers");
         widths.push(Length(7));
@@ -85,7 +86,7 @@ fn sessions(model: &Model, compact: bool, now: Instant) -> Table<'static> {
                 || "-".into(),
                 |_| {
                     let secs = model.seconds_left(Duration::from_secs(s.input.remaining_secs), now);
-                    format!("{secs}s")
+                    lease_countdown(secs)
                 },
             );
             let mut cells = vec![
@@ -135,7 +136,7 @@ fn bridges(model: &Model, updating: bool, now: Instant) -> Table<'static> {
                 grant.map_or("-", |g| flag(g.screen)).into(),
                 lease.map_or_else(
                     || "-".into(),
-                    |ms| format!("{}s", model.seconds_left(Duration::from_millis(ms), now)),
+                    |ms| lease_countdown(model.seconds_left(Duration::from_millis(ms), now)),
                 ),
             ])
         })
@@ -149,7 +150,7 @@ fn bridges(model: &Model, updating: bool, now: Instant) -> Table<'static> {
             Length(9),
             Length(7),
             Length(6),
-            Length(5),
+            Length(7),
         ],
     )
 }
@@ -212,7 +213,7 @@ fn help(frame: &mut Frame, pinned: bool) {
         .into(),
         "  Left / Right    Select a live MCP bridge".into(),
         "  s               Share future output only".into(),
-        "  [ / ]           Cycle the proposed turn duration".into(),
+        "  [ / ]           Cycle turn duration from 15s to 3h".into(),
         if pinned {
             "  g               Give at a clean prompt and return to session"
         } else {
@@ -260,6 +261,16 @@ pub fn too_small(width: u16, height: u16) -> bool {
     width < 72 || height < 18
 }
 
+fn preset_label(seconds: u16) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{}h", seconds / 3600)
+    } else if seconds > 60 && seconds.is_multiple_of(60) {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 fn confirmation(frame: &mut Frame, pending: &Pending, now: Instant) {
     let target = &pending.target;
     let (title, warning, consequence) = match pending.intent {
@@ -269,7 +280,7 @@ fn confirmation(frame: &mut Frame, pending: &Pending, now: Instant) {
             "No prior history, screen access or keyboard control.",
         ),
         Intent::Give(seconds) => (
-            format!("Give input for {seconds}s"),
+            format!("Give input for {}", preset_label(seconds)),
             "The bridge can run arbitrary commands for the full turn.",
             "Confirm only after checking the device is at a clean prompt.",
         ),
@@ -408,7 +419,7 @@ pub fn render(frame: &mut Frame, model: &Model, view: &mut ViewState, now: Insta
             }
             .into(),
             "s share  ".into(),
-            format!("g give [ ] {}s  ", model.duration()).cyan(),
+            format!("g give [ ] {}  ", preset_label(model.duration())).cyan(),
             "t take  r revoke  ".into(),
             "? help  q / Esc close".bold(),
         ]),

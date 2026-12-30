@@ -8,6 +8,10 @@
 - Run `termshare ui` in a separate terminal to monitor sessions, share future output, give timed keyboard turns, reclaim input and revoke MCP access. The panel keeps selections by UUID and rechecks access before applying confirmed changes.
 - Run `cargo xtask run` or `cargo x run` to launch `termshare` from the workspace. Use `--release` for an optimized build, `-p` or `--package` to select another package and `--` to pass program arguments.
 
+### Changed
+
+- The maximum keyboard turn is now 3 hours in both the terminal manager and the CLI. The manager still defaults to 60 seconds. `termshare give --for` accepts whole seconds, minutes or hours, such as `90s`, `45m` or `3h`. Restart the daemon with the updated binary to use longer turns.
+
 ## 0.4.3 - 2026-12-29
 
 ### Added

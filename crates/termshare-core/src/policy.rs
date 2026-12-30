@@ -10,6 +10,14 @@ use crate::{
     transcript::Page,
 };
 
+/// Inclusive limits for a single owner-authorized keyboard turn.
+pub const MIN_INPUT_LEASE: Duration = Duration::from_secs(1);
+pub const MAX_INPUT_LEASE: Duration = Duration::from_hours(3);
+
+pub fn valid_input_lease_duration(ttl: Duration) -> bool {
+    (MIN_INPUT_LEASE..=MAX_INPUT_LEASE).contains(&ttl)
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ShareOptions {
     pub history: bool,
@@ -184,7 +192,7 @@ impl Session {
         allow_detached: bool,
     ) -> Result<Lease, Error> {
         self.authorize(grant)?;
-        if !(Duration::from_secs(1)..=Duration::from_secs(300)).contains(&ttl) {
+        if !valid_input_lease_duration(ttl) {
             return Err(Error::InvalidLeaseDuration);
         }
         if self.state() != State::Running || !(self.policy.controller_attached || allow_detached) {

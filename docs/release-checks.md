@@ -25,7 +25,7 @@ The [simulated board test](https://github.com/slyshykO/termshare/blob/main/crate
 ## Compatibility and defaults
 
 - Match client, daemon and bridge builds for deployment. `daemon status` shows the client and daemon versions and IPC revision. Version 1 accepts the original v1 record layout. Clients refuse explicitly incompatible records. MCP tests exercise both 2025-11-25 initialization and 2026-07-28 discovery.
-- Up to eight live sessions, eight retained for up to ten minutes, 32 owner connections and eight bridges. Each bridge has 16 calls including four waits. A timed input lease lasts 1–300 seconds.
+- Up to eight live sessions, eight retained for up to ten minutes, 32 owner connections and eight bridges. Each bridge has 16 calls including four waits. A timed input lease lasts from 1 second to 3 hours.
 - Each session has a 4 MiB transcript, a 16-slot reader queue with chunks up to 16 KiB, and a grid up to 300×120. One human paste is at most 64 KiB with delimiters. Agent writes are at most 4096 bytes including the ending.
 - IPC accepts 4 KiB before authentication and 1 MiB afterwards. A stalled transport write has ten seconds. Agent queues hold request descriptors and materialize one response at dispatch. Viewers retain one baseline and coalesce revisions.
 - The load test injects 4096 numbered 16 KiB chunks at the PTY reader boundary with a blocked display. It checks every fast read, exact 60 MiB eviction at cursor zero, control requests and cleanup. This measures the projection and ring independently of platform redraws.

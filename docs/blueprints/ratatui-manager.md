@@ -90,7 +90,7 @@ Use `Frame::area()` and `render_stateful_widget`. Each draw derives the selected
 | Up / Down | Select the previous or next session in standalone mode. |
 | Left / Right | Select a bridge. Preserve selection by UUID through refreshes. |
 | `s` | Ask to share future output with an unshared bridge. |
-| `[` / `]` | Cycle through 15, 30, 60, 120 and 300 seconds. Default to 60. |
+| `[` / `]` | Cycle through 15s, 30s, 60s, 2m, 5m, 10m, 15m, 30m, 1h, 2h and 3h. Default to 60s. |
 | `g` | Ask to give the selected observing bridge a timed turn at a clean prompt. |
 | `t` | Cancel any pending dialog and reclaim input for the selection immediately. Preserve observation rights. |
 | `r` | Ask to revoke both read and input access for the selected bridge. |

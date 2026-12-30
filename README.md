@@ -140,7 +140,7 @@ termshare give demo BRIDGE_ID --for 60s
 
 The status row shows the bridge ID prefix and time remaining. Ordinary typing and pastes are discarded during the turn. Press **Ctrl+]** then **t** in the controller, or run `termshare take demo` from another terminal, to reclaim input and keep the read grant. `termshare revoke demo BRIDGE_ID` removes both. Check the prompt for a partially typed command before continuing.
 
-A turn lasts 1–300 seconds. Detaching the controller ends it unless you explicitly add `--allow-detached`. A bridge disconnect, session stop or replacement grant also ends it. `termshare agents` and `termshare info demo` show who holds input.
+A turn lasts from 1 second to 3 hours. Use `--for 45m` or `--for 3h` for a longer turn. In the manager, press `[` or `]` to cycle through presets. The default is 60 seconds. Detaching the controller ends it unless you explicitly add `--allow-detached`. A bridge disconnect, session stop or replacement grant also ends it. `termshare agents` and `termshare info demo` show who holds input.
 
 The `send_and_wait` tool sends one authorized text action and returns a write receipt, a wait result and a page of output. A timeout can follow a successful write. Continue reading with `read_output` at `output.next` without sending the action again.
 

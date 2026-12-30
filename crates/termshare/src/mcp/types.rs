@@ -6,6 +6,9 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
+use termshare_core::policy::MAX_INPUT_LEASE;
+
+const MAX_INPUT_LEASE_MS: u64 = MAX_INPUT_LEASE.as_millis() as u64;
 
 fn id(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({"type":"string","format":"uuid","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"})
@@ -211,7 +214,7 @@ pub struct Lease {
     pub lease_id: String,
     #[schemars(range(min = 1, max = 4294967295u32))]
     pub next_seq: u32,
-    #[schemars(range(min = 0, max = 300000))]
+    #[schemars(range(min = 0, max = MAX_INPUT_LEASE_MS))]
     pub remaining_ms: u64,
 }
 

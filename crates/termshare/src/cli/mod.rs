@@ -8,9 +8,10 @@ mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use termshare_core::ids::is_valid_name;
+use termshare_core::{ids::is_valid_name, policy::valid_input_lease_duration};
 
 #[derive(Parser)]
 #[command(
@@ -99,7 +100,7 @@ enum Command {
     Give {
         session: String,
         bridge: String,
-        /// Lease duration from 1s to 300s.
+        /// Lease duration from 1s to 3h, e.g. 90s, 45m or 3h.
         #[arg(long = "for", value_name = "DURATION", value_parser = lease_seconds)]
         seconds: u16,
         /// Allow agent input without a controller, even after its disconnect.
@@ -156,11 +157,36 @@ fn name(value: &str) -> Result<String, &'static str> {
 }
 
 fn lease_seconds(value: &str) -> Result<u16, &'static str> {
-    value
-        .strip_suffix('s')
-        .and_then(|s| s.parse().ok())
-        .filter(|s| (1..=300).contains(s))
-        .ok_or("expected a duration from 1s to 300s")
+    const INVALID: &str = "expected a duration from 1s to 3h, e.g. 90s, 45m or 3h";
+    let (number, unit) = value
+        .split_at_checked(value.len().saturating_sub(1))
+        .ok_or(INVALID)?;
+    let scale = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return Err(INVALID),
+    };
+    number
+        .parse::<u16>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .filter(|&s| valid_input_lease_duration(Duration::from_secs(u64::from(s))))
+        .ok_or(INVALID)
+}
+
+// The two manager tables reserve seven columns for the live countdown.
+fn lease_countdown(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}:{:02}", seconds / 60, seconds % 60),
+        _ => format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+    }
 }
 
 pub async fn run() -> ExitCode {
@@ -176,6 +202,29 @@ pub async fn run() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_turns_accept_whole_seconds_minutes_or_hours() {
+        for (value, seconds) in [
+            ("1s", 1),
+            ("301s", 301),
+            ("45m", 2700),
+            ("3600s", 3600),
+            ("60m", 3600),
+            ("1h", 3600),
+            ("2h", 7200),
+            ("180m", 10_800),
+            ("10800s", 10_800),
+            ("3h", 10_800),
+        ] {
+            assert_eq!(lease_seconds(value), Ok(seconds));
+        }
+        for value in [
+            "", "0m", "1h30m", "1.5m", "10801s", "181m", "4h", "65535h", "65536s", "é",
+        ] {
+            assert!(lease_seconds(value).is_err(), "{value}");
+        }
+    }
 
     #[test]
     fn run_preserves_child_arguments() {

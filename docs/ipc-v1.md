@@ -23,7 +23,7 @@ The owner checks `agents` and sends `share {session_id, bridge_id, history, scre
 
 ## Input leases
 
-The owner sends `give {session_id, bridge_id, ttl_ms, allow_detached}` for a live grant. The daemon requires a running session and a controlling attachment unless detached input is explicitly allowed. `take {session_id}` returns control to the human. An input grant never comes from an agent operation.
+The owner sends `give {session_id, bridge_id, ttl_ms, allow_detached}` for a live grant. The daemon accepts `ttl_ms` from 1,000 to 10,800,000 inclusive. It requires a running session and a controlling attachment unless detached input is explicitly allowed. `take {session_id}` returns control to the human. An input grant never comes from an agent operation.
 
 The agent sends `send_input`, `send_key` or `send_and_wait` with its session UUID, lease UUID and sequence. A single blocking writer checks the live grant, lease, time and sequence immediately before dispatch. It writes one entire action, including its ending, outside the session lock. The latest action and receipt live in memory only for that lease. A partial failure or loss of the request during dispatch freezes agent writes until the owner inspects the session and uses `take`. Check [the tool contract](mcp-v1.md#controlled-input) for the exact retry rules.
 

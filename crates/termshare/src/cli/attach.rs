@@ -335,9 +335,9 @@ impl Local {
     fn status(&self) -> String {
         let role = if let Some(holder) = &self.input.holder {
             format!(
-                "AGENT {} {}s",
+                "AGENT {} {}",
                 holder.chars().take(8).collect::<String>(),
-                self.input.remaining_secs
+                super::lease_countdown(self.input.remaining_secs)
             )
         } else if self.view {
             "VIEW ONLY".into()

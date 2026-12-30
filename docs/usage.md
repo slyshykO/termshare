@@ -329,7 +329,7 @@ use Left/Right to select a bridge. Compare the full bridge UUID with
 | Key | Effect |
 | --- | --- |
 | `s` | Share future output, including echoed input. The panel leaves existing grants unchanged. |
-| `[` / `]` | Choose 15, 30, 60, 120 or 300 seconds. The default is 60. |
+| `[` / `]` | Choose 15s, 30s, 60s, 2m, 5m, 10m, 15m, 30m, 1h, 2h or 3h. The default is 60s. |
 | `g` | Give the observing bridge keyboard access for the selected duration. Verify a clean prompt in terminal A first. The bridge can run arbitrary commands during its turn. |
 | `t` | Immediately reclaim input for the selected session, regardless of the highlighted bridge. Observation continues. |
 | `r` | Remove the selected bridge's read and input access for this session. |
@@ -372,7 +372,12 @@ termshare give uart BRIDGE_ID --for 60s
 
 The status row changes to `AGENT` with the bridge ID prefix and time remaining.
 The controller discards ordinary typing and pastes during the turn.
-Durations range from `1s` to `300s`. Detaching normally ends the turn.
+The CLI and both panels share a 3-hour limit. The CLI accepts a whole
+number of seconds, minutes or hours from `1s` to `3h`. For example, use
+`--for 90m` for a turn between presets. From the default in the panel,
+press `[` three times to reach `3h`, then press `g` and review the duration
+before confirming. A new duration applies to the next turn. To replace an
+active turn, reclaim input first. Detaching normally ends the turn.
 To deliberately allow input without a controller, add `--allow-detached`
 to the `give` command.
 

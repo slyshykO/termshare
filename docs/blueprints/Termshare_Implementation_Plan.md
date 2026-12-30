@@ -148,7 +148,7 @@ Only one process opens a given serial port. Stop the first example before trying
 | `log SESSION [--tail 100] [--follow]` | Read the plain transcript. Bound tails by retained history. Follow from the exact position returned with the tail. |
 | `agents` | Show active bridge IDs, untrusted labels, connection age and current grants. |
 | `share SESSION BRIDGE [--history] [--screen]` | Start observation now, optionally expose all retained transcript and/or current screen. Show what each option exposes before applying it. |
-| `give SESSION BRIDGE --for 60s [--allow-detached]` | Hand input to one already shared bridge. Require 1–300 s. Default requires an attached controller and expires on its loss. |
+| `give SESSION BRIDGE --for 60s [--allow-detached]` | Hand input to one already shared bridge. Require 1–10,800 s. Default requires an attached controller and expires on its loss. |
 | `take SESSION` and `revoke SESSION BRIDGE` | Reclaim input, or remove all rights for that session and bridge. |
 | `stop SESSION` | Stop the external application and reap it. A board behind a UART may continue running. |
 | `mcp --label LABEL` | Serve MCP on stdin/stdout and maintain one agent connection. The display label conveys no rights. Restrict it to the same character set and length as an alias. |
@@ -496,7 +496,7 @@ Use this JSON Schema 2020-12 bundle as the contract for types and fixtures. The 
       "type":"object","additionalProperties":false,"required":["lease_id","next_seq","remaining_ms"],
       "properties":{
         "lease_id":{"$ref":"#/$defs/Id"},"next_seq":{"$ref":"#/$defs/Seq"},
-        "remaining_ms":{"type":"integer","minimum":0,"maximum":300000}
+        "remaining_ms":{"type":"integer","minimum":0,"maximum":10800000}
       }
     },
     "Session": {

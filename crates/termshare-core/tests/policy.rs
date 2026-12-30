@@ -7,12 +7,12 @@ use termshare_core::{
     ids::{BridgeId, Offset},
     lifecycle::State,
     matcher::{DEFAULT_TIMEOUT, WaitPoll},
-    policy::{Payload, ShareOptions},
+    policy::{MAX_INPUT_LEASE, MIN_INPUT_LEASE, Payload, ShareOptions},
 };
 
 use common::running;
 
-const TTL: Duration = Duration::from_secs(60);
+const TTL: Duration = Duration::from_mins(1);
 
 #[test]
 fn receipts_are_authorized_and_reserved_once_at_the_dispatch_cursor() {
@@ -181,27 +181,26 @@ fn lease_is_exclusive_private_and_expires_at_the_exact_deadline() {
         Err(Error::WriteDenied)
     );
     session.set_controller_attached(true);
-    for ttl in [Duration::from_millis(999), Duration::from_secs(301)] {
+    let tick = Duration::from_millis(1);
+    for ttl in [MIN_INPUT_LEASE - tick, MAX_INPUT_LEASE + tick] {
         assert_eq!(
             session.give_input(grant, ttl, false),
             Err(Error::InvalidLeaseDuration)
         );
     }
-    session.advance_to(Duration::from_secs(1)).unwrap();
+    let start = Duration::from_secs(1);
+    session.advance_to(start).unwrap();
     let lease = session.give_input(grant, TTL, false).unwrap();
-    assert_eq!(lease.expires_at, Duration::from_secs(61));
+    assert_eq!(lease.expires_at, start + TTL);
     assert_eq!(session.lease_for(other), Ok(None));
     assert_eq!(session.give_input(other, TTL, false), Err(Error::Busy));
-    session
-        .advance_to(lease.expires_at - Duration::from_millis(1))
-        .unwrap();
+    session.advance_to(lease.expires_at - tick).unwrap();
     assert_eq!(session.lease_for(grant), Ok(Some(lease)));
     session.advance_to(lease.expires_at).unwrap();
     assert_eq!(session.lease_for(grant), Ok(None));
-    let new = session
-        .give_input(other, Duration::from_secs(300), false)
-        .unwrap();
+    let new = session.give_input(other, MAX_INPUT_LEASE, false).unwrap();
     assert_ne!(new.id, lease.id);
+    assert_eq!(new.expires_at, lease.expires_at + MAX_INPUT_LEASE);
     assert_eq!(session.take_input(), Some(new));
     assert!(session.input_lease().is_none());
 }
@@ -213,9 +212,7 @@ fn detach_is_independent_of_child_lifetime_and_other_bridges() {
         .share(BridgeId::random(), ShareOptions::default())
         .unwrap();
     session.set_controller_attached(true);
-    session
-        .give_input(grant, Duration::from_secs(1), false)
-        .unwrap();
+    session.give_input(grant, MIN_INPUT_LEASE, false).unwrap();
     session.set_controller_attached(false);
     assert!(session.input_lease().is_none());
     let lease = session.give_input(grant, TTL, true).unwrap();

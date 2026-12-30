@@ -1,5 +1,6 @@
 //! Owner observations. Row numbers are never authority for a selection.
 use std::time::{Duration, Instant};
+use termshare_core::policy::MAX_INPUT_LEASE;
 
 use super::access::{Action, Outcome, Pending};
 use crate::ipc::wire::{BridgeInfo, GrantInfo, Info};
@@ -54,7 +55,20 @@ impl Selection {
     }
 }
 
-const DURATIONS: [u16; 5] = [15, 30, 60, 120, 300];
+const DEFAULT_INPUT_LEASE: Duration = Duration::from_mins(1);
+const DURATIONS: &[Duration] = &[
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    DEFAULT_INPUT_LEASE,
+    Duration::from_mins(2),
+    Duration::from_mins(5),
+    Duration::from_mins(10),
+    Duration::from_mins(15),
+    Duration::from_mins(30),
+    Duration::from_hours(1),
+    Duration::from_hours(2),
+    MAX_INPUT_LEASE,
+];
 
 pub struct Model {
     pub scope: Scope,
@@ -92,7 +106,10 @@ impl Model {
             notice: None,
             session: Selection::Initial,
             bridge: Selection::Initial,
-            duration_index: 2,
+            duration_index: DURATIONS
+                .iter()
+                .position(|&d| d == DEFAULT_INPUT_LEASE)
+                .expect("default input lease must be a preset"),
             observed: now,
         }
     }
@@ -142,7 +159,7 @@ impl Model {
     }
 
     pub fn duration(&self) -> u16 {
-        DURATIONS[self.duration_index]
+        DURATIONS[self.duration_index].as_secs() as u16
     }
 
     pub fn cycle_duration(&mut self, forward: bool) {

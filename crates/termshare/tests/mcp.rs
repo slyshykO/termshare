@@ -669,13 +669,13 @@ fn check_input(rt: &Runtime) {
     rt.ok(&["share", "uart", &aid]);
     rt.ok(&["share", "uart", &bid]);
     denied(&give[..5]);
-    denied(&["give", "uart", &aid, "--for", "301s", "--allow-detached"]);
-    rt.ok(&give);
+    denied(&["give", "uart", &aid, "--for", "10801s", "--allow-detached"]);
+    rt.ok(&["give", "uart", &aid, "--for", "3h", "--allow-detached"]);
     denied(&["give", "uart", &bid, "--for", "30s", "--allow-detached"]);
     let list = a.list();
     let lease = &list["sessions"][0]["lease"];
     assert_eq!(lease["next_seq"], 1);
-    assert!((1..=30000).contains(&lease["remaining_ms"].as_u64().unwrap()));
+    assert!((10_700_000..=10_800_000).contains(&lease["remaining_ms"].as_u64().unwrap()));
     assert_eq!(rt.info()["writer"], aid);
     let report = rt.json(&["doctor", "uart", "--json"]);
     assert_eq!(report["sessions"][0]["input"]["holder"], aid);

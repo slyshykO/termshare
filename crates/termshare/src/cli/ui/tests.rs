@@ -329,15 +329,30 @@ fn only_navigation_repeats_and_unprompted_confirmation_is_inert() {
         assert_eq!(f.event(key(code, KeyEventKind::Repeat)), Effect::Ignore);
     }
     assert_eq!(f.model.duration(), 60);
-    for seconds in [120, 300, 15, 30, 60] {
+    for seconds in [120, 300, 600, 900, 1800, 3600, 7200, 10_800, 15, 30, 60] {
         f.press(Char(']'));
         assert_eq!(f.model.duration(), seconds);
     }
-    for seconds in [30, 15, 300] {
+    for seconds in [30, 15, 10_800] {
         f.press(Char('['));
         assert_eq!(f.model.duration(), seconds);
     }
-    assert!(f.draw(72, 18).contains("[ ] 300s"));
+    assert!(f.draw(72, 18).contains("[ ] 3h"));
+}
+
+#[test]
+fn three_hour_countdown_fits_both_compact_tables() {
+    let mut f = Fixture::new(Scope::All);
+    let (mut s, mut b) = shared();
+    s.input.remaining_secs = 10_800;
+    b.grants[0].remaining_ms = Some(10_800_000);
+    f.refresh(vec![s], vec![b]);
+    for expected in ["3:00:00", "2:59:59"] {
+        let screen = f.draw(72, 18);
+        assert!(row(&screen, "board-1").contains(expected));
+        assert!(row(&screen, "› codex").contains(expected));
+        f.now += Duration::from_secs(1);
+    }
 }
 
 #[test]

@@ -99,7 +99,7 @@ pub enum Error {
     WriteDenied,
     #[error("another bridge holds input")]
     Busy,
-    #[error("input lease must last 1 to 300 seconds")]
+    #[error("input lease must last between 1 second and 3 hours")]
     InvalidLeaseDuration,
     #[error("the input lease has ended or changed")]
     LeaseExpired,
