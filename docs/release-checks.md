@@ -1,8 +1,47 @@
-# M6 release checks
+# Termshare release checks
 
 The [native CI runs](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) are the per-commit record. Check the exact revision and runner architecture before using an archive. CI artifacts are candidates. A green build alone does not qualify a serial or SSH combination.
 
-## Platform and client matrix
+## Session manager verification (M5)
+
+The 2026-12-30 checks used application revision `9a2a1df` and Rust 1.101.0.
+The M5 working tree adds tests and documentation. The native CI workflow
+runs on branch pushes and pull requests. Check the exact head SHA before
+using a runner result to qualify a build.
+
+| Target | Evidence | Remaining checks |
+| --- | --- | --- |
+| Ubuntu 24.04.5, x86-64 | Local Linux CI commands passed, including formatting, Clippy, the fixture build, `cargo +stable xtask test` and `cargo +stable xtask check-release`. The private OpenSSH client/server test also passed. | Hosted Ubuntu job for the candidate. Physical serial hardware is separate. |
+| Windows x64 | GNU cross-build of the application and all-targets compile check from Linux passed. | Native Windows CI, ConPTY behavior, Windows Terminal closure, WSL interop and physical serial checks. |
+| macOS ARM64 | All-targets compile check of the application from Linux passed. | Native macOS CI, interactive PTY behavior and physical `/dev/cu.*` checks. Intel macOS was untested. |
+| RP2040-Zero | All three firmware host tests, formatting, release Clippy and the locked Thumbv6-M firmware build passed. | No dedicated board was available. The physical next-byte, counter and port-reuse checks remain open. |
+
+### What the Linux checks established
+
+- The standalone panel shared future output with a live MCP bridge. The attached menu granted 15 seconds, returned to the same shell and displayed the bridge's command result. The controller reclaimed input, revoked access and ran another command with the same PID and shell variable. A separate test checked the 3-hour limit.
+- A nested PTY run initially timed out during confirmation. The harness now waits for the displayed countdown to advance before sending `y`. The interactive and MCP suites passed with that change. The tests also exercise duplicate labels, stale grants, a lost reply, a stalled refresh, resize, exit, late diffs and an incomplete restore.
+- The extracted Linux executables ran twice against the same private PTY used as a virtual serial port. A host build of the [RP2040 protocol](https://github.com/slyshykO/termshare/blob/b47088d/hardware/rp2040-zero/src/lib.rs) handled the device side. After a counted ping, the test armed `key`, opened the menu, viewed help, pasted text and closed the panel. No menu bytes arrived. Space was next (`byte=20`) and the count stayed at 1 on the first run and 2 on the second. Ctrl+X closed the monitor and the port reopened immediately. This tests the software path only.
+- In the clean package check, three batches of eight children each left three threads and twelve file descriptors after cleanup. The extracted executables passed the install test and the archive checksum verified.
+
+### Binary and dependency impact
+
+With `cargo +stable build --release --locked -p termshare` on
+`x86_64-unknown-linux-gnu`, the clean application grew from 5,072,336 bytes
+at `0a5e91a` to 5,461,608 bytes at `9a2a1df` (+389,272 bytes, 7.67%).
+This measures the complete change since M0. The package task builds both
+executables with an explicit host target and reported 6,667,880 bytes
+combined for the clean candidate.
+
+The workspace lockfile gained 28 packages and retained all previous
+versions. Only `termshare` depends on Ratatui 0.30.2. The manager and
+attachment share Crossterm 0.29.0. IPC remains at v1. The MCP lease schema
+now permits `remaining_ms` up to 10,800,000. Upgrade the daemon, clients
+and bridge together to use the longer turns.
+
+## Earlier platform and client results
+
+These observations predate the M5 checks. They do not qualify the new menu
+on the listed hosts or devices.
 
 | Host and client | Observed result | Scope and exceptions |
 |---|---|---|

@@ -60,8 +60,12 @@ impl Client {
     }
 
     pub fn wait(&mut self, expected: &str) -> Result<()> {
+        self.wait_until(expected, |screen| screen.contains(expected))
+    }
+
+    fn wait_until(&mut self, expected: &str, ready: impl Fn(&str) -> bool) -> Result<()> {
         let deadline = Instant::now() + TIMEOUT;
-        while !self.screen.screen().contents().contains(expected) {
+        while !ready(&self.screen.screen().contents()) {
             let chunk = self
                 .output
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -79,6 +83,18 @@ impl Client {
             self.screen.process(&chunk);
         }
         Ok(())
+    }
+
+    // The first PTY chunk can contain the title before the manager has
+    // finished drawing and armed the confirmation. A countdown tick is
+    // observable proof of a subsequent paint. Never retry an ignored key.
+    pub fn wait_confirmation(&mut self, title: &str) -> Result<()> {
+        self.wait(title)?;
+        self.wait_until("armed confirmation", |screen| {
+            screen.lines().any(|line| {
+                line.contains("y confirm") && (1..10).any(|s| line.contains(&format!("{s}s left")))
+            })
+        })
     }
 
     pub fn assert_absent(&self, text: &str) -> Result<()> {

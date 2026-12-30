@@ -13,6 +13,16 @@ fn detach(mut client: Client) {
     client.finish(true).unwrap();
 }
 
+fn visit_manager(client: &mut Client, id: &str) {
+    client.input.write_all(b"\x1dm").unwrap();
+    client.wait("Pinned session").unwrap();
+    client.wait(id).unwrap();
+    client.input.write_all(b"?").unwrap();
+    client.wait("Manager help").unwrap();
+    client.input.write_all(b"q").unwrap();
+    client.wait("AGENT").unwrap();
+}
+
 fn pair(rt: &Runtime, mcp: &mut Bridge) -> String {
     let list = mcp.list();
     assert_eq!(list["sessions"], json!([]));
@@ -84,6 +94,8 @@ pub(super) fn run(port: &str) {
     assert_eq!(rt.info()["pid"], pid);
     rt.ok(&["give", "uart", &bridge, "--for", "30s"]);
     human.wait("AGENT").unwrap();
+    // The fixture's next-byte probe is still armed across this visit.
+    visit_manager(&mut human, &id);
     let session = mcp.list()["sessions"][0].clone();
     assert_eq!(session["session_id"], id);
     let lease = &session["lease"]["lease_id"];
@@ -102,7 +114,7 @@ pub(super) fn run(port: &str) {
     wait(&mut mcp, &id, &receipt, "byte=20");
     wait(&mut observer, &id, &receipt, "byte=20");
     human.wait("byte=20").unwrap();
-    println!("No byte before Space across detach, reconnect, resize and bridge restart.");
+    println!("Space was the first byte after reconnect, resize, bridge restart and menu use.");
     let count = |mcp: &mut Bridge, seq| {
         let receipt = mcp.call("send_input", command(seq, "count"));
         let text = wait(mcp, &id, &receipt, "\n");
@@ -111,9 +123,12 @@ pub(super) fn run(port: &str) {
             .unwrap_or_else(|| panic!("Invalid count response {text:?}"))
     };
     let initial = count(&mut mcp, 2);
+    visit_manager(&mut human, &id);
+    assert_eq!(count(&mut mcp, 3), initial, "menu changed the ping count");
+    assert_eq!(rt.info()["pid"], pid);
     let token = uuid::Uuid::new_v4().simple().to_string();
     let ping = format!("ping {token}");
-    let args = command(3, &ping);
+    let args = command(4, &ping);
     let receipt = mcp.call("send_input", args.clone());
     assert_eq!(
         receipt["data"]["written_bytes"],
@@ -127,10 +142,10 @@ pub(super) fn run(port: &str) {
     // Deliberately replay this already acknowledged sequence. The board
     // counter independently verifies whether the second call wrote bytes.
     assert_eq!(mcp.call("send_input", args), receipt);
-    assert_eq!(count(&mut mcp, 4), initial + 1);
+    assert_eq!(count(&mut mcp, 5), initial + 1);
     println!("Board confirmed {expected}. The duplicate returned the same receipt and count.");
     // Keep a byte probe armed through shutdown and the next Plink startup.
-    let receipt = mcp.call("send_input", command(5, "key"));
+    let receipt = mcp.call("send_input", command(6, "key"));
     wait(&mut mcp, &id, &receipt, "key>");
     human.input.write_all(b"\x1dt").unwrap();
     human.wait("Input reclaimed").unwrap();

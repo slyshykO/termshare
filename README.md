@@ -108,10 +108,6 @@ termshare-serial --find --serial TS-RP2040-TEST
 
 ## Share a session with an MCP client
 
-Press **Ctrl+]** then **m** in a controller to manage this session. Press `q` to return to the live screen. A confirmed keyboard handoff also returns you to the session so you can watch the bridge type. To manage all sessions, run `termshare ui` in a separate terminal and use Up/Down to select a session.
-
-Use Left/Right to select a bridge. Compare the full bridge UUID with the one from `list_sessions`. Press `s` to share future output, `g` to give a timed keyboard turn at a clean prompt or `r` to revoke access. Review both IDs before pressing `y`. Press `t` in the manager to reclaim input immediately and keep observation enabled. See the [manager controls and recovery steps](docs/usage.md#manage-access-in-the-terminal-panel).
-
 For Claude Code, follow the [Claude Code MCP setup guide](docs/claude-code.md).
 
 Start a session as above. Configure the client to launch `termshare mcp --label codex` over stdio. With the executable on PATH, the Codex CLI registration command is
@@ -120,7 +116,21 @@ Start a session as above. Configure the client to launch `termshare mcp --label 
 codex mcp add termshare -- termshare mcp --label codex
 ```
 
-Ask the client to call `list_sessions`. It should return an empty list and a bridge UUID. In another terminal run `termshare doctor demo` and match the UUID. Use `termshare doctor --json` to inspect all sessions, live bridges, grants and input leases. Multiple clients can use the same label. Replace `BRIDGE_ID` below with the UUID or a unique prefix of at least eight hex digits.
+Ask the client to call `list_sessions`. A new connection should return an empty list and a bridge UUID. Multiple clients can use the same label.
+
+### Use the session manager
+
+1. Press **Ctrl+]** then **m** in the controller to manage the attached session. To manage all sessions, run `termshare ui` in another terminal and choose a session with Up/Down.
+2. Select the bridge with Left/Right. Match its full UUID to `list_sessions`. Press `s`, review both IDs and press `y` within ten seconds to share future output.
+3. To delegate input at a clean prompt, choose a duration with `[` or `]`, press `g` and confirm with `y`. The attached menu closes on a confirmed handoff. Press **Ctrl+]** then **t** to reclaim input. In either panel, `t` takes input back immediately and `r` then `y` removes the selected bridge's access.
+
+Press `?` for help or `q` to close the panel. Menu keys and text stay local. The child keeps running and shared output remains visible to observers. Closing the panel leaves grants intact.
+
+If the panel shows **STALE** or loses a reply, check `termshare doctor demo` and `termshare agents` before acting again. A change may have taken effect. See the [manager recovery steps](docs/usage.md#recover-access-from-the-cli).
+
+### Share from the CLI
+
+Run `termshare doctor demo` and match the UUID. Use `termshare doctor --json` to inspect all sessions, live bridges, grants and input leases. Replace `BRIDGE_ID` below with the UUID or a unique prefix of at least eight hex digits. Skip this step if you already shared from the panel.
 
 ```sh
 termshare share demo BRIDGE_ID

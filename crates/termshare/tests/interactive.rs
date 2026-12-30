@@ -165,7 +165,7 @@ fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
     panel.wait("[ ] 2m")?;
     ensure!(grants()? == shared && test.info()?["writer"] == "human");
     panel.input.write_all(b"[[[g")?;
-    panel.wait("Give input for 15s")?;
+    panel.wait_confirmation("Give input for 15s")?;
     panel.input.write_all(b"yy")?;
     panel.wait("Keyboard turn confirmed")?;
     let lease = test.info()?;
@@ -177,12 +177,12 @@ fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
     panel.wait("Human control confirmed")?;
     ensure!(test.info()?["writer"] == "human" && grants()? == shared);
     panel.input.write_all(b"r")?;
-    panel.wait("Revoke access")?;
+    panel.wait_confirmation("Revoke access")?;
     panel.input.write_all(b"y")?;
     panel.wait("Access revoked")?;
     ensure!(grants()? == serde_json::json!([]));
     panel.input.write_all(b"s")?;
-    panel.wait("Share future output")?;
+    panel.wait_confirmation("Share future output")?;
     panel.input.write_all(b"y")?;
     panel.wait("Sharing future output only")?;
     let future = grants()?;
@@ -214,7 +214,7 @@ fn attached_manager(test: &Daemon, owner: &mut Client, bridge: &str) -> Result<(
     owner.wait("Observe")?;
     ensure!(test.info()? == before);
     owner.input.write_all(b"[[[g")?;
-    owner.wait("Give input for 3h")?;
+    owner.wait_confirmation("Give input for 3h")?;
     owner.input.write_all(b"y")?;
     // A verified give closes the menu on its own.
     owner.wait("AGENT")?;

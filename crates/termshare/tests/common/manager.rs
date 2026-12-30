@@ -118,8 +118,10 @@ pub fn lost_reply_and_slow_refresh() -> Result<()> {
     snapshot(&mut io, false, false)?;
     panel.wait("Observe")?;
     panel.input.write_all(b"g")?;
-    panel.wait("Give input for 60s")?;
+    panel.wait_confirmation("Give input for 60s")?;
     panel.input.write_all(b"yy")?;
+    // Complete the periodic refresh pending during the countdown.
+    snapshot(&mut io, false, false)?;
     snapshot(&mut io, true, false)?;
     let give = request(&mut io)?;
     ensure!(
@@ -157,8 +159,10 @@ pub fn lost_reply_and_slow_refresh() -> Result<()> {
 
     // A new give has been sent. Its reply can arrive after the takeover.
     panel.input.write_all(b"g")?;
-    panel.wait("Give input for 60s")?;
+    panel.wait_confirmation("Give input for 60s")?;
     panel.input.write_all(b"y")?;
+    // Complete the periodic refresh pending during the countdown.
+    snapshot(&mut fresh, false, false)?;
     snapshot(&mut fresh, true, false)?;
     let give = request(&mut fresh)?;
     ensure!(give["op"] == "give");

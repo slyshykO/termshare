@@ -19,6 +19,8 @@ mod board;
 mod bringup;
 #[path = "common/client.rs"]
 mod client;
+#[path = "mcp/manager.rs"]
+mod manager;
 
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
@@ -570,6 +572,7 @@ fn main() {
     assert_eq!(reconnected["sessions"], json!([]));
     a.close();
     b.close();
+    manager::check().unwrap();
     check_input(&rt);
     bringup::check(&rt);
     println!(

@@ -256,9 +256,12 @@ A scripted Unix endpoint verified the original attachment ID through takeover, r
 
 ### M5 — Verify the release and document it
 
-- [ ] Run the checks below and the existing native CI matrix. Review the release size delta.
-- [ ] Update `README.md`, `docs/usage.md` and relevant release checks. Document key bindings, privacy boundaries, offline handling, unknown outcomes and how to recover with the CLI.
-- [ ] Record which tests ran on Windows, Linux and macOS, and which used real serial hardware. Keep untested combinations explicit.
+- [x] Run the section 9 commands on Linux and review the release size delta.
+- [ ] Verify the hosted native CI matrix on Ubuntu, Windows and macOS for the candidate revision.
+- [x] Update `README.md`, `docs/usage.md` and relevant release checks. Document key bindings, privacy boundaries, offline handling, unknown outcomes and how to recover with the CLI.
+- [x] Record which tests ran on Windows, Linux and macOS, and which used real serial hardware. Keep untested combinations explicit.
+
+**M5 verification.** See the [release matrix and size comparison](../release-checks.md#session-manager-verification-m5). The local Linux checks passed, including the two-panel shell smoke test in `tests/mcp/manager.rs`, the private SSH fixture and a virtual serial port with the extracted executables. The clean Linux application grew by 389,272 bytes (7.67%) from M0. Cross-compilation covered Windows x64 and macOS ARM64. Native Windows and macOS execution remains unverified. The opt-in board test now checks the menu with the byte probe armed and compares ping counters. No physical board was used for M5.
 
 **Exit criterion.** Existing CLI and MCP tests remain green. Evidence for each tested platform is recorded. A missing board is reported separately from software test results.
 

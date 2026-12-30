@@ -20,6 +20,7 @@ For the [RP2040-Zero fixture](../hardware/rp2040-zero/README.md), use the opt-in
 - [ ] Compare Space, CR, LF, CRLF and Ctrl+C on the wire for every supported client.
 - [ ] Verify the same child and port survive closing all viewers and restarting a bridge. A new bridge needs a fresh grant.
 - [ ] Check two independent readers, input handoff and takeover at a clean prompt.
+- [ ] With the dedicated firmware's next-byte probe armed, open **Ctrl+]** then **m**, visit help and close with `q`. Check that Space is the first byte (`20` hex). Compare `count` before and after a second menu visit and verify the child PID is unchanged. The opt-in `check-board` test performs these checks.
 - [ ] Check WSL2 launching the Windows bridge against the native daemon.
 - [ ] Stop and reap the child, then immediately reopen the port. Repeat after unplugging the adapter.
 

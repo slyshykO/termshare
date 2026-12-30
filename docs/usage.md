@@ -318,8 +318,9 @@ access under your account can also run owner commands directly.
 
 In terminal A, press **Ctrl+]** then **m** to manage the attached session.
 The panel stays pinned to its UUID. The child keeps running and authorized
-observers keep receiving output. Menu text and keys stay local. View-only
-attachments cannot open the panel.
+observers keep receiving output. The local panel never adds its text or keys
+to the child, shared screen, transcript or MCP output. It does not hide
+anything the child prints. View-only attachments cannot open the panel.
 
 To manage all sessions, run `termshare ui` in terminal B and use Up/Down to
 select a session. Keep the controller open in terminal A. In either panel,
@@ -333,12 +334,16 @@ use Left/Right to select a bridge. Compare the full bridge UUID with
 | `g` | Give the observing bridge keyboard access for the selected duration. Verify a clean prompt in terminal A first. The bridge can run arbitrary commands during its turn. |
 | `t` | Immediately reclaim input for the selected session, regardless of the highlighted bridge. Observation continues. |
 | `r` | Remove the selected bridge's read and input access for this session. |
-| `?` / Escape / `q` | Show help, dismiss a dialog or close the panel. Closing leaves sessions and grants intact. |
+| `?` | Show or dismiss help. |
+| Escape | Dismiss a dialog or help. On the main screen, close the panel. |
+| `q` | Close the panel from any screen. Sessions and grants stay active. |
 
 For share, give and revoke, check both UUIDs and press `y` within ten
 seconds. Press `n` or Escape to cancel. Enter never confirms. Avoid pasting
 into the panel because some terminals report pasted text as keystrokes.
-Shrinking below 72×18 cancels confirmation. Takeover remains available.
+Shrinking below 72×18 cancels confirmation. Takeover remains available
+for a known session. The panel never grants detached input. A countdown at
+zero still needs a fresh daemon response to confirm expiry.
 
 Press `q` to return to the attached session. A confirmed keyboard handoff
 also closes the attached panel. While the screen says **Restoring session**,
@@ -352,11 +357,24 @@ If a write is uncertain, inspect the device before pressing `t`, which
 can acknowledge that uncertainty. Takeover and revocation cannot undo
 dispatched input. Check for a partially typed command before continuing.
 
-The panel rechecks the session and bridge before sending a change. Another
-owner can still change access between that check and the daemon applying
-the request. If the panel loses a reply, it refreshes without resending.
-Treat data marked **STALE** as unconfirmed. Check `termshare doctor uart`
-and `termshare agents` before deciding whether to act again.
+### Recover access from the CLI
+
+The panel rechecks both IDs before sending a change. Another owner can
+still change access before the daemon applies it. If you see **Updating**,
+wait for the session and bridge views to agree.
+
+| What you see | What to do |
+| --- | --- |
+| **Daemon offline** or **STALE** | The panel cancels pending confirmations and retries reads. Check `termshare daemon status` from the same login and runtime directory. Start the daemon with `termshare daemon start` only if it is stopped. The standalone panel never starts it for you. |
+| Lost reply to a share, handoff or revoke | The panel refreshes without resending. Run `termshare doctor uart` and `termshare agents --json`. Match the session and bridge UUIDs, check the grant and identify the current holder before making another change. Repeating `share` replaces an existing grant. |
+| Unexpected keyboard holder | Inspect the prompt and any pending write. Run `termshare take uart` to reclaim input and keep observation, or `termshare revoke uart BRIDGE_ID` to remove both permissions for that bridge. Verify with `termshare doctor uart`. |
+| Bridge disappeared or reconnected | Ask it to call `list_sessions` again. Select the new UUID deliberately. A matching label cannot restore a grant. |
+
+If the management connection fails while the controller is still attached,
+press `q` to return to the session. The controller shortcut **Ctrl+]** then
+**t** uses the attachment connection. If a device command itself has an
+unknown outcome, stop sending and [inspect the device](#interpret-a-write-result)
+before continuing. A fresh grant cannot tell you whether that command ran.
 
 ## Hand over the keyboard
 
