@@ -197,16 +197,24 @@ Work in the order below. Keep the project buildable after each milestone. Add te
 
 ### M0 — Establish the baseline
 
-- [ ] Inspect the working tree, existing UI work, repository instructions, manifests, current CLI and [native PTY fixture](https://github.com/slyshykO/termshare/blob/b47088d86e6eb149a9d886e8741e850a97277580/crates/termshare/tests/interactive.rs). Preserve unrelated changes.
-- [ ] Run the existing interactive test before edits. Record baseline failures separately.
-- [ ] Add Ratatui, review the lockfile, confirm the backend dependency and run a locked application check.
+- [x] Inspect the working tree, existing UI work, repository instructions, manifests, current CLI and [native PTY fixture](https://github.com/slyshykO/termshare/blob/b47088d86e6eb149a9d886e8741e850a97277580/crates/termshare/tests/interactive.rs). Preserve unrelated changes.
+- [x] Run the existing interactive test before edits. Record baseline failures separately.
+- [x] Add Ratatui, review the lockfile, confirm the backend dependency and run a locked application check.
+
+**Baseline.** The clean checkout at `0a5e91a` differed from `b47088d` only in documentation. The sandbox blocked the interactive fixture's daemon startup. The unchanged test passed outside the sandbox before edits.
+
+**M0 verification.** On `x86_64-unknown-linux-gnu` with Rust 1.101.0, the locked check, release build, formatting, workspace Clippy, 25 application unit tests, interactive PTY test and MCP test passed. Only `termshare` depends on Ratatui 0.30.2. Both the CLI and Ratatui use Crossterm 0.29.0. The lockfile adds 28 packages and preserves all existing versions. Cargo reports Ratatui as unused until M1.
+
+The release binary grew from 5,072,336 to 5,072,528 bytes (+192 bytes). The second build also includes the dirty-tree `+` version suffix. Recheck size at M5 with the manager linked.
 
 **Exit criterion.** A normal build includes the requested dependency without changing daemon or MCP behavior.
 
 ### M1 — Build a deterministic read-only screen
 
-- [ ] Implement `Scope`, model, selection reconciliation, navigation, compact and normal layouts, help and status messages with fixture data.
-- [ ] Add [TestBackend](https://docs.rs/ratatui/latest/ratatui/backend/struct.TestBackend.html) render tests. Exercise zero sessions, the maximum retained list, repeated bridge labels, long names, expired turns and a disappearing selection.
+- [x] Implement `Scope`, model, selection reconciliation, navigation, compact and normal layouts, help and status messages with fixture data.
+- [x] Add [TestBackend](https://docs.rs/ratatui/latest/ratatui/backend/struct.TestBackend.html) render tests. Exercise zero sessions, the maximum retained list, repeated bridge labels, long names, expired turns and a disappearing selection.
+
+**M1 verification.** All nine tests passed on Linux with `cargo +stable test -p termshare --locked --bin termshare cli::ui`. The fixtures cover 120×36, 96×24, 80×24, 72×18 and 60×15 without a terminal, daemon or network. The screen has no live entry point until M2.
 
 **Exit criterion.** All navigation, rendering and selection tests run without a real terminal, network or daemon.
 

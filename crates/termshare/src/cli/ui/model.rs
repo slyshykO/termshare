@@ -1,0 +1,168 @@
+//! Read-only owner observations. Row numbers are never authority for a selection.
+use std::time::{Duration, Instant};
+
+use crate::ipc::wire::{BridgeInfo, GrantInfo, Info};
+
+pub enum Scope {
+    All,
+    Attached { session_id: String },
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Connection {
+    Loading,
+    Online,
+    Offline,
+}
+
+enum Selection {
+    Initial,
+    Selected(String),
+    // A replacement with the same name must not silently become the target.
+    Lost,
+}
+
+impl Selection {
+    fn index<T>(&self, rows: &[T], id: fn(&T) -> &str) -> Option<usize> {
+        match self {
+            Self::Selected(selected) => rows.iter().position(|r| id(r) == selected),
+            _ => None,
+        }
+    }
+
+    fn reconcile<T>(&mut self, rows: &[T], id: fn(&T) -> &str) {
+        match self {
+            Self::Initial if !rows.is_empty() => *self = Self::Selected(id(&rows[0]).into()),
+            Self::Selected(_) if self.index(rows, id).is_none() => *self = Self::Lost,
+            _ => {}
+        }
+    }
+
+    fn step<T>(&mut self, rows: &[T], id: fn(&T) -> &str, forward: bool) {
+        let Some(last) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let index = match (self.index(rows, id), forward) {
+            (Some(i), true) => (i + 1).min(last),
+            (Some(i), false) => i.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        *self = Self::Selected(id(&rows[index]).into());
+    }
+}
+
+const DURATIONS: [u16; 5] = [15, 30, 60, 120, 300];
+
+pub struct Model {
+    pub scope: Scope,
+    pub connection: Connection,
+    pub sessions: Vec<Info>,
+    pub bridges: Vec<BridgeInfo>,
+    pub help: bool,
+    session: Selection,
+    bridge: Selection,
+    duration_index: usize,
+    observed: Instant,
+}
+
+impl Model {
+    pub fn new(scope: Scope, now: Instant) -> Self {
+        Self {
+            scope,
+            connection: Connection::Loading,
+            sessions: vec![],
+            bridges: vec![],
+            help: false,
+            session: Selection::Initial,
+            bridge: Selection::Initial,
+            duration_index: 2,
+            observed: now,
+        }
+    }
+
+    pub fn refresh(&mut self, mut sessions: Vec<Info>, bridges: Vec<BridgeInfo>, now: Instant) {
+        match &self.scope {
+            Scope::All => self.session.reconcile(&sessions, |s| &s.session_id),
+            Scope::Attached { session_id } => {
+                sessions.retain(|s| s.session_id == *session_id);
+                self.session = Selection::Selected(session_id.clone());
+            }
+        }
+        self.bridge.reconcile(&bridges, |b| &b.bridge_id);
+        self.sessions = sessions;
+        self.bridges = bridges;
+        self.observed = now;
+        self.connection = Connection::Online;
+    }
+
+    pub fn session_index(&self) -> Option<usize> {
+        self.session.index(&self.sessions, |s| &s.session_id)
+    }
+
+    pub fn bridge_index(&self) -> Option<usize> {
+        self.bridge.index(&self.bridges, |b| &b.bridge_id)
+    }
+
+    pub fn selected_session(&self) -> Option<&Info> {
+        self.session_index().map(|i| &self.sessions[i])
+    }
+
+    pub fn step_session(&mut self, forward: bool) {
+        if matches!(self.scope, Scope::All) {
+            self.session
+                .step(&self.sessions, |s| &s.session_id, forward);
+        }
+    }
+
+    pub fn step_bridge(&mut self, forward: bool) {
+        self.bridge.step(&self.bridges, |b| &b.bridge_id, forward);
+    }
+
+    pub fn duration(&self) -> u16 {
+        DURATIONS[self.duration_index]
+    }
+
+    pub fn cycle_duration(&mut self, forward: bool) {
+        let len = DURATIONS.len();
+        self.duration_index = (self.duration_index + if forward { 1 } else { len - 1 }) % len;
+    }
+
+    pub fn seconds_left(&self, duration: Duration, now: Instant) -> u64 {
+        let left = duration.saturating_sub(now.saturating_duration_since(self.observed));
+        left.as_secs() + u64::from(left.subsec_nanos() != 0)
+    }
+
+    // List and Agents are separate observations. Do not infer revocation or
+    // expiry from a mismatched pair or a local countdown reaching zero.
+    pub fn updating(&self, session: &Info, now: Instant) -> bool {
+        let holder = session.input.holder.as_deref();
+        let mut grants = self
+            .bridges
+            .iter()
+            .filter_map(|b| grant(b, session).map(|g| (b.bridge_id.as_str(), g)))
+            .peekable();
+        if session.shared != grants.peek().is_some() {
+            return true;
+        }
+        let mut leases = grants.filter_map(|(id, g)| Some((id, g.remaining_ms?)));
+        match (holder, leases.next()) {
+            (None, None) => false,
+            (Some(id), Some((bridge, ms))) => {
+                id != bridge
+                    || leases.next().is_some()
+                    || self.seconds_left(Duration::from_millis(ms), now) == 0
+                    || self.seconds_left(Duration::from_secs(session.input.remaining_secs), now)
+                        == 0
+            }
+            _ => true,
+        }
+    }
+}
+
+pub fn grant<'a>(bridge: &'a BridgeInfo, session: &Info) -> Option<&'a GrantInfo> {
+    bridge
+        .grants
+        .iter()
+        .find(|g| g.session_id == session.session_id)
+}

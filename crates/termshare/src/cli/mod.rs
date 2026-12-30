@@ -4,6 +4,11 @@ mod attach;
 mod console;
 mod control;
 mod doctor;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "M2 adds the live manager entry point")
+)]
+mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
