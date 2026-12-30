@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::{
+    sync::{mpsc, oneshot},
     task::JoinSet,
     time::{sleep_until, timeout},
 };
@@ -202,8 +203,24 @@ impl Action {
     }
 }
 
-// Called once per decision. Only takeover establishes a separate connection.
-pub async fn submit(client: Option<Client>, action: Action) -> Outcome {
+// A standalone takeover has its own connection. A pinned takeover
+// goes through the controller even if the owner endpoint is unavailable.
+pub async fn submit(
+    client: Option<Client>,
+    action: Action,
+    take: Option<&mpsc::Sender<super::TakeRequest>>,
+) -> Outcome {
+    if let (Action::Take(_), Some(take)) = (&action, take) {
+        let (tx, rx) = oneshot::channel();
+        if take.send(tx).await.is_err() {
+            return Outcome::NotSent;
+        }
+        return match rx.await {
+            Ok(Some(status)) => accepted(status),
+            Ok(None) => Outcome::Rejected,
+            Err(_) => Outcome::Unknown,
+        };
+    }
     let mut client = match (client, &action) {
         (Some(client), Action::Confirmed(_, _, deadline)) if Instant::now() < *deadline => client,
         (None, Action::Take(_)) => match Client::connect().await {
@@ -222,10 +239,17 @@ pub async fn submit(client: Option<Client>, action: Action) -> Outcome {
         client.call::<InputStatus>(operation).await
     };
     match result {
-        Ok(status) if status.in_flight || status.uncertain => Outcome::UnresolvedWrite,
-        Ok(_) => Outcome::Accepted,
+        Ok(status) => accepted(status),
         Err(e) if e.is::<Rejected>() => Outcome::Rejected,
         Err(_) => Outcome::Unknown,
+    }
+}
+
+fn accepted(status: InputStatus) -> Outcome {
+    if status.in_flight || status.uncertain {
+        Outcome::UnresolvedWrite
+    } else {
+        Outcome::Accepted
     }
 }
 

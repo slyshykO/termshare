@@ -81,6 +81,14 @@ impl Client {
         Ok(())
     }
 
+    pub fn assert_absent(&self, text: &str) -> Result<()> {
+        ensure!(
+            !String::from_utf8_lossy(&self.bytes).contains(text),
+            "unexpected {text:?} on terminal"
+        );
+        Ok(())
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         self.master.resize(size(cols, rows))?;
         self.screen.set_size(rows.try_into()?, cols.try_into()?);

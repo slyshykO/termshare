@@ -203,6 +203,59 @@ fn live_manager(test: &Daemon, bridge_id: &str) -> Result<()> {
     Ok(())
 }
 
+fn attached_manager(test: &Daemon, owner: &mut Client, bridge: &str) -> Result<()> {
+    let before = test.info()?;
+    owner.input.write_all(b"\x1d?")?;
+    owner.wait("m manager")?;
+    owner.input.write_all(b"\x1dm")?;
+    owner.wait("Pinned session")?;
+    owner.wait(before["session_id"].as_str().unwrap())?;
+    owner.wait(bridge)?;
+    owner.wait("Observe")?;
+    ensure!(test.info()? == before);
+    owner.input.write_all(b"g")?;
+    owner.wait("Give input for 60s")?;
+    owner.input.write_all(b"y")?;
+    // A verified give closes the menu on its own.
+    owner.wait("AGENT")?;
+    owner.wait("fixture-ready>")?;
+    let input = &test.info()?["input"];
+    ensure!(input["holder"] == bridge);
+    ensure!((1..=60).contains(&input["remaining_secs"].as_u64().unwrap()));
+    owner.input.write_all(b"x")?;
+    owner.wait("Key ignored")?;
+    owner.input.write_all(b"\x1dm")?;
+    owner.wait("Pinned session")?;
+    owner.wait(bridge)?;
+    owner.input.write_all(b"t")?;
+    owner.wait("Human control confirmed")?;
+    // No input during the menu or queued during the restoring paint
+    // may precede the fixture's first real space byte.
+    #[cfg(unix)]
+    owner.input.write_all(b"\x1b[200~q\x1dm\x1b[201~")?;
+    owner.input.write_all(b"?")?;
+    owner.wait("Manager help")?;
+    #[cfg(unix)]
+    owner.input.write_all(b"q\r\x03\x1b[200~oops\x1b[201~")?;
+    #[cfg(windows)]
+    owner.input.write_all(b"q")?;
+    owner.wait("CONTROL")?;
+    owner.wait("fixture-ready>")?;
+    let after = test.info()?;
+    for field in [
+        "pid",
+        "session_id",
+        "viewers",
+        "writer",
+        "cols",
+        "rows",
+        "end",
+    ] {
+        ensure!(before[field] == after[field], "menu changed {field}");
+    }
+    Ok(())
+}
+
 // A raw-mode fixture can read ETX even when Windows disables Ctrl+C
 // handling for a whole process group. Check a real console command too.
 #[cfg(windows)]
@@ -229,7 +282,10 @@ fn main() -> Result<()> {
         return fixture();
     }
     #[cfg(unix)]
-    manager::lost_reply_and_slow_refresh()?;
+    {
+        manager::lost_reply_and_slow_refresh()?;
+        manager::covered_attachment()?;
+    }
     let test = Daemon(tempfile::tempdir()?);
     offline_manager(&test)?;
     let executable = env::current_exe()?;
@@ -260,6 +316,8 @@ fn main() -> Result<()> {
     view.wait("fixture-ready>")?;
     view.input.write_all(b"x")?;
     view.wait("Read-only")?;
+    view.input.write_all(b"\x1dm")?;
+    view.wait("Unknown prefix command")?;
     view.resize(72, 20)?;
     let mut bridge = Command::new(EXE)
         .env("TERMSHARE_RUNTIME_DIR", test.0.path().join("runtime"))
@@ -284,11 +342,21 @@ fn main() -> Result<()> {
     owner.input.write_all(b"\x1dt")?;
     owner.wait("Input reclaimed")?;
     test.wait(|i| i["writer"] == "human")?;
+    attached_manager(&test, &mut owner, &bridge_id)?;
     owner.input.write_all(b" ")?;
     owner.wait("key-1-20 92x25")?;
     view.wait("key-1-20")?;
     ensure!(test.info()?["viewers"] == 2);
+    owner.input.write_all(b"\x1dm")?;
+    owner.wait("Pinned session")?;
+    owner.resize(60, 15)?;
+    owner.wait("Resize to at least")?;
     owner.resize(88, 24)?;
+    owner.wait("Pinned session")?;
+    ensure!(test.info()?["cols"] == 92);
+    owner.input.write_all(b"q")?;
+    owner.wait("key-1-20")?;
+    owner.wait("CONTROL")?;
     test.wait(|i| i["cols"] == 88 && i["rows"] == 23)?;
     owner.input.write_all(b"\x03")?;
     owner.wait("key-2-03 88x23")?;
@@ -307,11 +375,17 @@ fn main() -> Result<()> {
     second.wait("Input reclaimed")?;
     second.input.write_all(b"z")?;
     second.wait("key-3-7a")?;
+    second.input.write_all(b"\x1dm")?;
+    second.wait("Pinned session")?;
     second.child.kill()?;
     second.child.wait()?;
     let current = test.wait(|i| i["viewers"] == 1 && i["writer"].is_null())?;
     ensure!(current["pid"] == first["pid"] && current["session_id"] == first["session_id"]);
     let mut third = Client::open(test.0.path(), &["attach", "fixture", "--prefix", "a"])?;
+    third.wait("key-3-7a")?;
+    third.input.write_all(b"\x01m")?;
+    third.wait("Pinned session")?;
+    third.input.write_all(b"q")?;
     third.wait("key-3-7a")?;
     third.input.write_all(b"\x01\x01")?;
     third.wait("key-4-01")?;
@@ -327,7 +401,16 @@ fn main() -> Result<()> {
     third.finish(true)?;
     view.finish(true)?;
     let log = test.cli(&["log", "fixture"])?;
-    ensure!(!log.contains("CONTROL"), "{log}");
+    for local in [
+        "CONTROL",
+        "Pinned session",
+        "Manager help",
+        "Restoring session",
+        "Give input",
+    ] {
+        ensure!(!log.contains(local), "{log}");
+        view.assert_absent(local)?;
+    }
     #[cfg(windows)]
     ensure!(log.contains("key-5-71"), "{log}");
     #[cfg(unix)]
@@ -341,7 +424,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     interrupt_ping(&test)?;
     println!(
-        "Passed: real PTY control, view, standalone manager, resize, detach, crash, reattach and exit"
+        "Passed: real PTY control, view, standalone and attached managers, resize, detach, crash, reattach and exit"
     );
     Ok(())
 }

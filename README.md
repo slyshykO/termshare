@@ -30,6 +30,7 @@ One controller sets the PTY size and sends keys. A second controller gets `busy`
 | After Ctrl+] | Local action |
 |---|---|
 | `d` | Detach without sending bytes or EOF |
+| `m` | Open the access manager for this session (controller only) |
 | `?` | Show help |
 | Escape | Cancel the pending prefix |
 | Ctrl+] again | Send one literal Ctrl+] |
@@ -107,7 +108,9 @@ termshare-serial --find --serial TS-RP2040-TEST
 
 ## Share a session with an MCP client
 
-Run `termshare ui` in a separate terminal to manage MCP access. Use Up/Down to select a session and Left/Right to select a bridge. Compare the full bridge UUID with the one from `list_sessions`. Press `s` to share future output, `g` to give a timed keyboard turn at a clean prompt or `r` to revoke access. Review both IDs before pressing `y`. Press `t` to reclaim input immediately and keep observation enabled. See the [manager controls and recovery steps](docs/usage.md#manage-access-in-the-terminal-panel).
+Press **Ctrl+]** then **m** in a controller to manage this session. Press `q` to return to the live screen. A confirmed keyboard handoff also returns you to the session so you can watch the bridge type. To manage all sessions, run `termshare ui` in a separate terminal and use Up/Down to select a session.
+
+Use Left/Right to select a bridge. Compare the full bridge UUID with the one from `list_sessions`. Press `s` to share future output, `g` to give a timed keyboard turn at a clean prompt or `r` to revoke access. Review both IDs before pressing `y`. Press `t` in the manager to reclaim input immediately and keep observation enabled. See the [manager controls and recovery steps](docs/usage.md#manage-access-in-the-terminal-panel).
 
 For Claude Code, follow the [Claude Code MCP setup guide](docs/claude-code.md).
 

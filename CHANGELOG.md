@@ -4,6 +4,7 @@
 
 ### Added
 
+- Press **Ctrl+]** then **m** in a controller to manage MCP access for the current session without detaching. The menu respects `--prefix` and returns to the live screen after a confirmed keyboard handoff.
 - Run `termshare ui` in a separate terminal to monitor sessions, share future output, give timed keyboard turns, reclaim input and revoke MCP access. The panel keeps selections by UUID and rechecks access before applying confirmed changes.
 - Run `cargo xtask run` or `cargo x run` to launch `termshare` from the workspace. Use `--release` for an optimized build, `-p` or `--package` to select another package and `--` to pass program arguments.
 

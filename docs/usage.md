@@ -132,6 +132,7 @@ Press **Ctrl+]** first, release it, then press the key in the table.
 | Next key | Action |
 | --- | --- |
 | `d` | Detach without sending input or EOF |
+| `m` | Manage MCP access for this session (controller only) |
 | `?` | Show local help |
 | `Esc` | Cancel the pending shortcut |
 | `t` | Reclaim input from an assistant in a controlling attachment |
@@ -139,7 +140,8 @@ Press **Ctrl+]** first, release it, then press the key in the table.
 
 If the shortcut conflicts with another program, use
 `termshare attach work --prefix a`. In that attachment, **Ctrl+A** then **d**
-detaches. You can also set `--prefix a` on `run`.
+detaches and **Ctrl+A** then **m** opens the manager. You can also set
+`--prefix a` on `run`.
 
 ## Serial consoles
 
@@ -314,9 +316,15 @@ access under your account can also run owner commands directly.
 
 ### Manage access in the terminal panel
 
-Run `termshare ui` in terminal B. Keep the controller open in terminal A.
-Use Up/Down for sessions and Left/Right for bridges. Compare the full bridge
-UUID with `list_sessions`, especially when labels repeat.
+In terminal A, press **Ctrl+]** then **m** to manage the attached session.
+The panel stays pinned to its UUID. The child keeps running and authorized
+observers keep receiving output. Menu text and keys stay local. View-only
+attachments cannot open the panel.
+
+To manage all sessions, run `termshare ui` in terminal B and use Up/Down to
+select a session. Keep the controller open in terminal A. In either panel,
+use Left/Right to select a bridge. Compare the full bridge UUID with
+`list_sessions`, especially when labels repeat.
 
 | Key | Effect |
 | --- | --- |
@@ -331,6 +339,14 @@ For share, give and revoke, check both UUIDs and press `y` within ten
 seconds. Press `n` or Escape to cancel. Enter never confirms. Avoid pasting
 into the panel because some terminals report pasted text as keystrokes.
 Shrinking below 72×18 cancels confirmation. Takeover remains available.
+
+Press `q` to return to the attached session. A confirmed keyboard handoff
+also closes the attached panel. While the screen says **Restoring session**,
+Termshare discards typing and paste until it has drawn a fresh screen.
+If the status row shows **AGENT**, press **Ctrl+]** then **t** to reclaim
+input. If the screen cannot be restored within ten seconds, the controller
+exits. Check `termshare info uart` and reconnect with `termshare attach uart`
+if the session is still running.
 
 If a write is uncertain, inspect the device before pressing `t`, which
 can acknowledge that uncertainty. Takeover and revocation cannot undo

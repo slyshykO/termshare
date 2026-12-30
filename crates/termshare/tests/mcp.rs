@@ -459,6 +459,12 @@ fn main() {
     let wb = b.begin("wait_for", wait.clone());
     assert_eq!(a.call("read_output", read.clone())["data"]["text"], "");
     assert_eq!(b.list()["sessions"][0]["screen_allowed"], true);
+    let mut controller = client::Client::open(rt.0.path(), &["attach", "uart"]).unwrap();
+    controller.wait("retained history").unwrap();
+    controller.input.write_all(b"\x1dm").unwrap();
+    controller.wait("Pinned session").unwrap();
+    controller.input.write_all(b"?").unwrap();
+    controller.wait("Manager help").unwrap();
     fs::write(rt.0.path().join("go"), []).unwrap();
     let matched = a.finish(wa, "wait_for");
     assert_eq!(matched["data"]["status"], "matched");
@@ -466,6 +472,29 @@ fn main() {
     let page = a.call("read_output", read.clone());
     assert!(page["data"]["text"].as_str().unwrap().contains("ready>"));
     assert_eq!(page, b.call("read_output", read.clone()));
+    // Both agents keep receiving child output under the local manager.
+    for result in [
+        b.call("read_screen", screen.clone()),
+        b.call("read_output", history.clone()),
+    ] {
+        let text = result["data"]["text"].as_str().unwrap();
+        assert!(text.contains("ready>"), "{text}");
+        for private in [
+            "Manager help",
+            "Pinned session",
+            "Termshare",
+            "CONTROL",
+            "MCP bridge",
+        ] {
+            assert!(!text.contains(private), "{text}");
+        }
+    }
+    controller.input.write_all(b"q").unwrap();
+    controller.wait("ready>").unwrap();
+    controller.wait("CONTROL").unwrap();
+    controller.input.write_all(b"\x1dd").unwrap();
+    controller.finish(true).unwrap();
+    assert_eq!(rt.info()["pid"], pid);
     assert_eq!(a.call("wait_for", wait)["data"]["status"], "matched");
     check_limits(&mut a, &id);
     let pending = json!({"session_id":id,"cursor":cursor,"literal":"absent","timeout_ms":30000});
@@ -514,7 +543,13 @@ fn main() {
         "screen_denied"
     );
     let wb = b.begin("wait_for", pending);
+    let mut controller = client::Client::open(rt.0.path(), &["attach", "uart"]).unwrap();
+    controller.wait("ready>").unwrap();
+    controller.input.write_all(b"\x1dm").unwrap();
+    controller.wait("Pinned session").unwrap();
     fs::write(rt.0.path().join("finish"), []).unwrap();
+    controller.finish(true).unwrap();
+    controller.assert_absent("Restoring session").unwrap();
     assert_eq!(b.finish(wb, "wait_for")["data"]["status"], "eof");
     until(|| rt.info()["state"] == "exited");
     assert_eq!(b.list()["sessions"][0]["exit_code"], 0);

@@ -167,6 +167,7 @@ fn pinned_scope_never_falls_back_to_another_session() {
     let mut f = Fixture::new(Scope::Attached {
         session_id: session(2).session_id,
     });
+    assert_eq!(f.press(Char('t')), Effect::Take(session(2).session_id));
     f.refresh(vec![session(1), session(2)], vec![bridge(1), bridge(2)]);
     assert_eq!(f.press(Up), Effect::Ignore);
     assert_eq!(f.press(Down), Effect::Ignore);
@@ -563,4 +564,28 @@ fn takeover_interrupts_checks_and_never_reports_success_from_a_keypress() {
     f.press(Right);
     f.draw(60, 15);
     assert_eq!(f.press(Char('t')), Effect::Take(id));
+}
+
+#[test]
+fn only_a_confirmed_observed_handoff_closes_the_pinned_manager() {
+    for (outcome, leased, close) in [
+        (Outcome::Accepted, true, true),
+        (Outcome::Accepted, false, false),
+        (Outcome::Unknown, true, false),
+        (Outcome::Rejected, true, false),
+    ] {
+        let mut f = Fixture::give_dialog();
+        f.model.scope = Scope::Attached {
+            session_id: session(1).session_id,
+        };
+        f.press(Char('y'));
+        let (s, b) = observing();
+        let action = f.model.verified(&s, &[b], 0, f.now).unwrap();
+        f.model.begin(action);
+        f.model.completed(outcome);
+        assert!(!f.model.return_to_session);
+        let (s, b) = if leased { shared() } else { observing() };
+        f.refresh(vec![s], vec![b]);
+        assert_eq!(f.model.return_to_session, close);
+    }
 }

@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{Client, TIMEOUT};
@@ -29,7 +29,11 @@ fn request(io: &mut UnixStream) -> Result<Value> {
 }
 
 fn reply(io: &mut UnixStream, req: &Value, value: Value) -> Result<()> {
-    let body = serde_json::to_vec(&json!({"v":1, "id":req["id"], "ok":value}))?;
+    frame(io, json!({"v":1, "id":req["id"], "ok":value}))
+}
+
+fn frame(io: &mut UnixStream, value: Value) -> Result<()> {
+    let body = serde_json::to_vec(&value)?;
     io.write_all(&(body.len() as u32).to_be_bytes())?;
     io.write_all(&body)?;
     Ok(())
@@ -48,6 +52,7 @@ fn accept(listener: &UnixListener) -> Result<UnixStream> {
     };
     io.set_nonblocking(false)?;
     io.set_read_timeout(Some(TIMEOUT))?;
+    io.set_write_timeout(Some(TIMEOUT))?;
     let hello = request(&mut io)?;
     ensure!(hello["op"] == "hello");
     reply(&mut io, &hello, json!({"pid":1}))?;
@@ -87,7 +92,7 @@ fn snapshot(io: &mut UnixStream, check: bool, leased: bool) -> Result<()> {
     )
 }
 
-pub fn lost_reply_and_slow_refresh() -> Result<()> {
+fn endpoint() -> Result<(tempfile::TempDir, UnixListener)> {
     let root = tempfile::tempdir()?;
     let dir = root.path().join("runtime");
     fs::create_dir(&dir)?;
@@ -103,6 +108,11 @@ pub fn lost_reply_and_slow_refresh() -> Result<()> {
     listener.set_nonblocking(true)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
 
+    Ok((root, listener))
+}
+
+pub fn lost_reply_and_slow_refresh() -> Result<()> {
+    let (root, listener) = endpoint()?;
     let mut panel = Client::open(root.path(), &["ui"])?;
     let mut io = accept(&listener)?;
     snapshot(&mut io, false, false)?;
@@ -168,4 +178,122 @@ pub fn lost_reply_and_slow_refresh() -> Result<()> {
     panel.wait("Bridge still holds input")?;
     panel.input.write_all(b"q")?;
     panel.finish(true)
+}
+
+fn display(io: &mut UnixStream, text: &str, part: u8, parts: u8) -> Result<()> {
+    frame(
+        io,
+        json!({
+            "v":1, "attachment_id":"original", "event":"snapshot", "revision":"5", "end":"1",
+            "cols":80, "rows":24, "part":part, "parts":parts, "data":text
+        }),
+    )
+}
+
+fn controller(root: &tempfile::TempDir, listener: &UnixListener) -> Result<(Client, UnixStream)> {
+    let mut panel = Client::open(root.path(), &["attach", "board"])?;
+    let mut io = accept(listener)?;
+    let attach = request(&mut io)?;
+    ensure!(attach["op"] == "attach");
+    reply(
+        &mut io,
+        &attach,
+        json!({"session_id":SESSION, "attachment_id":"original"}),
+    )?;
+    display(&mut io, "initial", 1, 1)?;
+    // Interrupt an incomplete update. The new baseline must start from scratch.
+    display(&mut io, "old-part", 1, 2)?;
+    panel.wait("initial")?;
+    panel.input.write_all(b"\x1dm")?;
+    panel.wait("Pinned session")?;
+    Ok((panel, io))
+}
+
+pub fn covered_attachment() -> Result<()> {
+    let (root, listener) = endpoint()?;
+    let (mut panel, mut io) = controller(&root, &listener)?;
+    let mut owner = accept(&listener)?;
+    snapshot(&mut owner, true, true)?;
+    panel.wait(BRIDGE)?;
+    // Stall the next owner read while sending much more than a socket buffer.
+    let refresh = request(&mut owner)?;
+    ensure!(refresh["op"] == "info" && refresh["args"]["session_id"] == SESSION);
+    let busy = "covered-output".repeat(8000);
+    for _ in 0..32 {
+        display(&mut io, &busy, 1, 1)?;
+    }
+    panel.input.write_all(b"t")?;
+    let take = request(&mut io)?;
+    ensure!(take["op"] == "take" && take["args"]["attachment_id"] == "original");
+    reply(
+        &mut io,
+        &take,
+        json!({"holder":null, "remaining_secs":0,
+           "in_flight":false, "uncertain":false, "generation":2}),
+    )?;
+    // The next management connection fails. The controller must survive.
+    drop(accept(&listener)?);
+    panel.wait("STALE")?;
+    panel.input.write_all(b"q")?;
+    let resync = request(&mut io)?;
+    ensure!(resync["op"] == "resync" && resync["args"]["attachment_id"] == "original");
+    display(&mut io, "before-ack", 1, 1)?;
+    reply(&mut io, &resync, Value::Null)?;
+    display(&mut io, "fresh-", 1, 2)?;
+    panel.wait("Restoring session")?;
+    panel.input.write_all(b"\r\x03\x1b[200~hidden\x1b[201~")?;
+    // No write or partial paint before the final part.
+    io.set_read_timeout(Some(std::time::Duration::from_millis(100)))?;
+    let err = io.read(&mut [0]).unwrap_err();
+    ensure!(matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    io.set_read_timeout(Some(TIMEOUT))?;
+    display(&mut io, "screen", 2, 2)?;
+    panel.wait("fresh-screen")?;
+    panel.wait("CONTROL")?;
+    panel.input.write_all(b"\x1dd")?;
+    let detach = request(&mut io)?;
+    ensure!(detach["op"] == "detach" && detach["args"]["attachment_id"] == "original");
+    reply(&mut io, &detach, Value::Null)?;
+    panel.finish(true)?;
+    for private in ["old-part", "covered-output", "before-ack"] {
+        panel.assert_absent(private)?;
+    }
+
+    // Each aborted visit can leave an unaccepted management connection.
+    // Use a fresh listener for the next controller.
+    let (root, listener) = endpoint()?;
+    let (mut panel, mut io) = controller(&root, &listener).context("late diff controller")?;
+    // A diff cannot use the baseline from before the manager opened.
+    panel.input.write_all(b"q")?;
+    let resync = request(&mut io)?;
+    ensure!(resync["op"] == "resync");
+    reply(&mut io, &resync, Value::Null)?;
+    frame(
+        &mut io,
+        json!({
+            "v":1, "attachment_id":"original", "event":"diff", "revision":"6", "base":"5",
+            "end":"2","cols":80, "rows":24, "part":1, "parts":1, "data":"late-diff"
+        }),
+    )?;
+    panel.wait("invalid restore snapshot")?;
+    panel.finish(false)?;
+    panel.assert_absent("late-diff")?;
+
+    // An acknowledged resync with no complete snapshot must time out
+    // even while terminal input is pending. No request may follow it.
+    let (root, listener) = endpoint()?;
+    let (mut panel, mut io) = controller(&root, &listener).context("restore timeout controller")?;
+    panel.input.write_all(b"q")?;
+    let resync = request(&mut io)?;
+    ensure!(resync["op"] == "resync");
+    reply(&mut io, &resync, Value::Null)?;
+    display(&mut io, "partial", 1, 2)?;
+    panel.input.write_all(b"\r\x03q")?;
+    panel.wait("timed out restoring attachment")?;
+    panel.finish(false)?;
+    ensure!(io.read(&mut [0])? == 0);
+    panel.assert_absent("partial")
 }

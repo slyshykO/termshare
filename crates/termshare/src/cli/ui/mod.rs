@@ -15,16 +15,20 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use ratatui::{
-    Terminal,
-    backend::{Backend, CrosstermBackend},
+use ratatui::{Terminal, backend::CrosstermBackend};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::sleep_until,
 };
-use tokio::time::sleep_until;
 
 use super::console::{self, Console};
+use crate::ipc::wire::InputStatus;
 use access::{Action, Intent, Outcome};
 use model::{Model, Scope};
 use view::{Focus, ViewState};
+
+// The attachment owns its stream and validates the takeover reply.
+pub(super) type TakeRequest = oneshot::Sender<Option<InputStatus>>;
 
 pub(super) async fn run() -> Result<()> {
     ensure!(
@@ -35,16 +39,27 @@ pub(super) async fn run() -> Result<()> {
     let mut console = Console::enter()?;
     tokio::select! {
         _ = interrupt => Ok(()),
-        result = show(&mut console, Scope::All) => result,
+        result = show(&mut console, Scope::All, None) => result,
     }
 }
 
-async fn show(console: &mut Console, scope: Scope) -> Result<()> {
+pub(super) async fn attached(
+    console: &mut Console,
+    session_id: String,
+    take: mpsc::Sender<TakeRequest>,
+) -> Result<()> {
+    show(console, Scope::Attached { session_id }, Some(take)).await
+}
+
+async fn show(
+    console: &mut Console,
+    scope: Scope,
+    take: Option<mpsc::Sender<TakeRequest>>,
+) -> Result<()> {
     // Terminal::clear queries the cursor, competing with Console.events.
     // Clear the physical display before creating the fresh frame buffers.
-    let mut backend = CrosstermBackend::new(io::stdout());
-    backend.clear()?;
-    let mut terminal = Terminal::new(backend)?;
+    Console::reset_display()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut reader = owner::Reader::new();
     let mut model = Model::new(scope, Instant::now());
     let mut view = ViewState::default();
@@ -95,7 +110,7 @@ async fn show(console: &mut Console, scope: Scope) -> Result<()> {
                     Effect::Take(id) => {
                         let action = Action::Take(id);
                         reader.restart();
-                        writes.push(owner::submit(None, action.clone()));
+                        writes.push(owner::submit(None, action.clone(), take.as_ref()));
                         model.begin(action);
                         true
                     }
@@ -114,7 +129,7 @@ async fn show(console: &mut Console, scope: Scope) -> Result<()> {
                                     session, &snapshot.bridges, reader.epoch(), Instant::now()
                                 );
                                 if let Some(action) = action {
-                                    writes.push(owner::submit(reader.take_client(), action.clone()));
+                                    writes.push(owner::submit(reader.take_client(), action.clone(), None));
                                     model.begin(action);
                                 }
                             } else {
@@ -126,6 +141,9 @@ async fn show(console: &mut Console, scope: Scope) -> Result<()> {
                     Some(snapshot) => {
                         model.epoch = reader.epoch();
                         model.refresh(snapshot.sessions, snapshot.bridges, snapshot.observed);
+                        if model.return_to_session {
+                            return Ok(());
+                        }
                     }
                     None => model.offline(),
                 }
@@ -177,6 +195,11 @@ fn update(
         model.cancel("Cancelled.");
         if matches!(model.busy, Some(Action::Take(_))) && model.outcome.is_none() {
             return Effect::Ignore;
+        }
+        // Attached.session_id is authoritative even if the first owner
+        // refresh is still pending or the management endpoint is offline.
+        if let Scope::Attached { session_id } = &model.scope {
+            return Effect::Take(session_id.clone());
         }
         if let Some(s) = model.selected_session() {
             return Effect::Take(s.session_id.clone());

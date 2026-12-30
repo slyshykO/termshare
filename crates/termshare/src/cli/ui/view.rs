@@ -213,7 +213,12 @@ fn help(frame: &mut Frame, pinned: bool) {
         "  Left / Right    Select a live MCP bridge".into(),
         "  s               Share future output only".into(),
         "  [ / ]           Cycle the proposed turn duration".into(),
-        "  g               Give input at a clean prompt".into(),
+        if pinned {
+            "  g               Give at a clean prompt and return to session"
+        } else {
+            "  g               Give input at a clean prompt"
+        }
+        .into(),
         "  t               Take input now, keeping observation".into(),
         "  r               Revoke observation and input".into(),
         "  y / n           Confirm or cancel within 10 seconds".into(),

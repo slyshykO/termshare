@@ -1,11 +1,11 @@
 //! The client owns the physical terminal. Never send its status row to the PTY.
 use anyhow::{Result, ensure};
 use crossterm::{
-    cursor::Show,
+    cursor::{MoveTo, Show},
     event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
     execute,
     style::{Attribute, SetAttribute},
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -106,6 +106,17 @@ impl Console {
                 }
             })?;
         Ok(console)
+    }
+
+    // Switch renderers without touching raw mode, paste or the alternate screen.
+    pub fn reset_display() -> io::Result<()> {
+        execute!(
+            io::stdout(),
+            SetAttribute(Attribute::Reset),
+            Show,
+            Clear(ClearType::All),
+            MoveTo(0, 0)
+        )
     }
 
     pub fn draw(data: &str, size: (u16, u16), status: &str) -> io::Result<()> {

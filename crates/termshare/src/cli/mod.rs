@@ -16,7 +16,7 @@ use termshare_core::ids::is_valid_name;
 #[command(
     version = env!("GIT_VERSION"),
     about,
-    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then d to detach, or Ctrl+] then ? for help. Use 'termshare agents' to find a connected MCP bridge."
+    after_help = "Start with 'termshare daemon start'. In an attachment press Ctrl+] then m for the controller menu, d to detach or ? for help. Use 'termshare agents' to find a connected MCP bridge."
 )]
 enum Command {
     /// Manage the per-user daemon.
@@ -32,7 +32,7 @@ enum Command {
         cwd: Option<PathBuf>,
         #[arg(long)]
         detached: bool,
-        /// Local Ctrl+KEY prefix for detach and help.
+        /// Local Ctrl+KEY prefix for the controller menu, detach and help.
         #[arg(long, default_value = "]", value_parser = prefix_key)]
         prefix: char,
         /// Use conservative settings for a serial client.
@@ -61,7 +61,7 @@ enum Command {
         session: String,
         #[arg(long)]
         view: bool,
-        /// Local Ctrl+KEY prefix for detach and help.
+        /// Local Ctrl+KEY prefix for the controller menu, detach and help.
         #[arg(long, default_value = "]", value_parser = prefix_key)]
         prefix: char,
     },

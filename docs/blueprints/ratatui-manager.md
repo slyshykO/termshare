@@ -244,9 +244,13 @@ On a physical UART, the MCP bridge verified that a future-only grant started at 
 
 ### M4 — Embed the same screen in the controller
 
-- [ ] Add the prefix command and help. Reuse the manager with a pinned scope, a second owner connection and the same event receiver.
-- [ ] Implement the enter, drain and restore sequence from section 6. Cover resize, busy output, custom prefix, controller loss and child exit.
-- [ ] Extend the existing integration harness. Verify that no menu text reaches the child, shared display, transcript or agent output.
+- [x] Add the prefix command and help. Reuse the manager with a pinned scope, a second owner connection and the same event receiver.
+- [x] Implement the enter, drain and restore sequence from section 6. Cover resize, busy output, custom prefix, controller loss and child exit.
+- [x] Extend the existing integration harness. Verify that no menu text reaches the child, shared display, transcript or agent output.
+
+**M4 verification.** Linux nested PTYs exercised the default and custom prefixes, view-only rejection, a verified handoff with automatic return, takeover, resize, controller loss, child exit and normal detach. The fixture retained its PID and received the expected first byte. The viewer, transcript and MCP screen and output reads contained no manager text.
+
+A scripted Unix endpoint verified the original attachment ID through takeover, resync and detach. It streamed over 3 MB while an owner refresh stalled, then dropped the management connection. The controller discarded pre-ack data and buffered input, restored a multipart snapshot, rejected a late diff and timed out on an incomplete snapshot. Windows GNU passed an all-targets compile check. Native Windows, macOS and physical UART checks remain outstanding for M4.
 
 **Exit criterion.** Open the menu in a live session, grant input, observe the same session immediately, reclaim input and detach normally. The child PID and attachment identity remain unchanged while the menu is open.
 

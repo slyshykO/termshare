@@ -1,7 +1,7 @@
 //! Bind a decision to the observed UUIDs and permissions, never to table positions.
 use std::time::{Duration, Instant};
 
-use super::model::{Connection, Model, grant, inconsistent};
+use super::model::{Connection, Model, Scope, grant, inconsistent};
 use crate::ipc::wire::{BridgeInfo, Info};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +235,7 @@ impl Model {
         });
     }
 
-    fn observed_result(&self, action: Action) -> &'static str {
+    fn observed_result(&mut self, action: Action) -> &'static str {
         let Some(s) = self.selected_session() else {
             return "Session disappeared. Check current access.";
         };
@@ -268,6 +268,7 @@ impl Model {
                         if s.input.holder.as_ref() == Some(&b.bridge_id)
                             && g.remaining_ms.is_some() =>
                     {
+                        self.return_to_session = matches!(self.scope, Scope::Attached { .. });
                         "Keyboard turn confirmed. Press t to reclaim input."
                     }
                     (Intent::Revoke, None) => "Access revoked. Check for partially typed input.",
