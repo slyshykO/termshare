@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — Proposed implementation plan for Codex. Baseline [v0.4.3, b47088d](https://github.com/slyshykO/termshare/tree/b47088d86e6eb149a9d886e8741e850a97277580). Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0 complete. S1–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -240,8 +240,10 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 
 ### S0 — Pin current behavior
 
-- [ ] Inspect the current tree and project instructions. Run the existing serial, interactive and MCP tests. Preserve ordinary PTY, Plink and standalone monitor behavior.
-- [ ] Introduce a fake port with counters for opens, closes, outstanding handles, writes and received bytes. It must support partial writes, delayed release, identity replacement and late acknowledgements.
+- [x] Inspect the current tree and project instructions. Run the existing serial, interactive and MCP tests. Preserve ordinary PTY, Plink and standalone monitor behavior.
+- [x] Introduce a fake port with counters for opens, closes, outstanding handles, writes and received bytes. It must support partial writes, delayed release, identity replacement and late acknowledgements.
+
+**S0 verification.** The Linux baseline at v0.4.4 (`93abe9c`) passed the standalone serial, interactive and MCP suites. The [fake port tests](../../crates/termshare-serial/src/fake.rs) verify that either split half retains the port and that release can precede acknowledgement. The [daemon input tests](../../crates/termshare/src/daemon/session/input/tests.rs) cover legacy serial line endings and simulate the Windows Plink flag for Ctrl+C. Both sets passed on Linux and compiled for Windows x64 and macOS ARM64. Native Windows and macOS execution, real Plink and physical adapters remain untested for S0.
 
 ### S1 — Implement the helper and codec
 

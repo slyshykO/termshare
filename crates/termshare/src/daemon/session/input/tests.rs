@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     daemon::supervisor::{Output, Workers},
-    mcp::types::{Ending, SendAndWaitArgs, TextArgs},
+    mcp::types::{Ending, KeyArgs, SendAndWaitArgs, TextArgs},
 };
 use termshare_core::policy::ShareOptions;
 use tokio::sync::mpsc;
@@ -17,6 +17,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_pty(false, false)
+    }
+
+    fn with_pty(serial: bool, plink: bool) -> Self {
         let (events, rx) = mpsc::channel(1);
         let (input, writes) = mpsc::channel(8);
         let workers = Workers {
@@ -26,7 +30,7 @@ impl Fixture {
             events: rx,
         };
         let session =
-            Handle::from_workers(workers, "fixture".into(), 80, 24, false, false).unwrap();
+            Handle::from_workers(workers, "fixture".into(), 80, 24, serial, plink).unwrap();
         let bridge = BridgeId::random();
         session.share(bridge, ShareOptions::default()).unwrap();
         let grant = session.grant(bridge).unwrap();
@@ -74,6 +78,54 @@ impl Fixture {
         let grant = self.grant;
         let request = self.request();
         tokio::spawn(async move { session.write(grant, request).await })
+    }
+}
+
+#[tokio::test]
+async fn plink_ctrl_c_is_rejected_before_queueing_or_reserving_input() {
+    // Simulate the Windows Plink flag on every host.
+    let mut f = Fixture::with_pty(true, true);
+    let Agent::SendInput(input) = f.request() else {
+        unreachable!()
+    };
+    let ctrl_c = Agent::SendKey(KeyArgs {
+        session_id: input.session_id,
+        lease_id: input.lease_id,
+        seq: input.seq,
+        key: NamedKey::CtrlC,
+    });
+    assert_eq!(
+        f.session.write(f.grant, ctrl_c).await,
+        Err(Error::UnsupportedKey)
+    );
+    assert!(f.writes.try_recv().is_err());
+    assert_eq!(f.session.current().core.input_lease().unwrap().next_seq, 1);
+}
+
+#[tokio::test]
+async fn legacy_serial_pty_preserves_line_endings_or_rejects_before_dispatch() {
+    for ending in [Ending::Cr, Ending::Lf, Ending::Crlf] {
+        let mut f = Fixture::with_pty(true, false);
+        let Agent::SendInput(mut input) = f.request() else {
+            unreachable!()
+        };
+        input.ending = ending;
+        let send = f.session.write(f.grant, Agent::SendInput(input));
+        if cfg!(windows) && ending.bytes().ends_with(b"\n") {
+            assert_eq!(send.await, Err(Error::UnsupportedEnding));
+            assert!(f.writes.try_recv().is_err());
+            assert_eq!(f.session.current().core.input_lease().unwrap().next_seq, 1);
+        } else {
+            let mut bytes = Vec::new();
+            tokio::pin!(send);
+            let action = tokio::select! {
+                result = &mut send => panic!("write finished before dispatch: {result:?}"),
+                action = f.writes.recv() => action.unwrap(),
+            };
+            action.dispatch(&mut bytes).unwrap();
+            assert_eq!(bytes, [b"abc".as_slice(), ending.bytes()].concat());
+            assert_eq!(send.await.unwrap().written_bytes, bytes.len());
+        }
     }
 }
 

@@ -1,4 +1,6 @@
 //! A standalone PTY child based on https://github.com/dhylands/serial-monitor.
+#[cfg(test)]
+mod fake;
 mod monitor;
 mod ports;
 
