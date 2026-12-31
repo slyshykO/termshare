@@ -11,6 +11,15 @@ Record results in the [release matrix](release-checks.md) for the candidate bein
 - [ ] Check Windows startup queries and shutdown with an idle reader.
 - [ ] Check Unix detach and reattach while keeping the writer open.
 
+## Managed serial ports
+
+Run on a dedicated test device only. Verify its identity and record the application revision, OS build, CPU, driver version, adapter, USB identifiers, port and line settings. Keep separate records for each host and adapter.
+
+- [ ] Run `cargo xtask check-board PORT --managed` on the [USB CDC fixture](../hardware/rp2040-zero/README.md). Record the competing open result, access after close, first byte after a fresh grant and immediate reuse after stop. Run the legacy Plink check separately.
+- [ ] On a UART with a known boot banner, follow the [handoff example](usage.md#share-a-port-with-an-external-tool). Compare UUID, helper PID and handle counts before and after repeated cycles. Wait from the open receipt's `stream_start` for a fresh banner. Verify the first deliberate byte independently on the wire.
+- [ ] In a separate run, disconnect the test device during an active keyboard turn. Check that the session stays running, the lease ends and stale input is rejected. Repeat the original close request while its grant remains valid. Confirm no new transition. Reconnect and inspect identity before any explicit open. Record the OS error or recovery and whether a new session was needed.
+- [ ] With suitable instrumentation on a physical adapter, record DTR and RTS transitions, pulse widths and any reset at first open, close, external access, reopen, stop and unplug. Mark unavailable lines and unmeasured behavior explicitly. A USB CDC reply or virtual port cannot establish electrical behavior.
+
 ## Live sessions
 
 For the [RP2040-Zero fixture](../hardware/rp2040-zero/README.md), use the opt-in counted ping and Space check. This exercises the USB CDC path. Electrical UART timing and control lines still need a separate adapter check.

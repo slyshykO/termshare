@@ -167,9 +167,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
         let mut frames = Frames::default();
         let mut resize = None;
         let mut resync = false;
-        Console::draw("", size, &self.local.status())?;
+        // The daemon sends input status before its first screen. Advertising
+        // CONTROL with a default generation can lose the first managed keys.
+        let mut initialized = false;
         loop {
-            let ready = self.outstanding.is_none();
+            let ready = initialized && self.outstanding.is_none();
             let wake = tokio::select! {
                 _ = sleep_until(resize.unwrap_or_else(Instant::now)),
                     if resize.is_some() && ready => Wake::Resize,
@@ -228,6 +230,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
                     continue;
                 }
                 Wake::Server(Message::Input(status)) => {
+                    initialized = true;
                     if local.update_input(status) {
                         // Do not replay typing buffered during an agent turn.
                         accept_from = std::time::Instant::now();
@@ -237,6 +240,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
                 }
                 Wake::Server(Message::Exit(exit)) => return Ok(Some(exit)),
                 Wake::Server(Message::Screen(change)) => {
+                    // Older peers can start with a snapshot and no input event.
+                    initialized = true;
                     if resize.is_none() && !resync {
                         match frames.accept(change, size) {
                             Ok(Some(data)) => Console::draw(&data, size, &local.status())?,

@@ -32,10 +32,13 @@ enum Task {
     CheckWsl,
     /// Run a private OpenSSH client/server pair over stdio on Linux.
     CheckSsh,
-    /// Write to a dedicated RP2040-Zero test fixture through Plink.
+    /// Write to a dedicated RP2040-Zero test fixture (Plink by default).
     CheckBoard {
         /// Fixture port, for example COM3.
         port: String,
+        /// Exercise managed close, external access, reopen and a new keyboard turn.
+        #[arg(long)]
+        managed: bool,
         /// Run one Windows bridge through WSL.
         #[arg(long)]
         wsl: bool,
@@ -183,12 +186,16 @@ fn main() -> Result<()> {
         Task::CheckRelease => package::build(true),
         Task::CheckWsl => mcp(&[], true),
         Task::CheckSsh => check_ssh(),
-        Task::CheckBoard { port, wsl } => {
+        Task::CheckBoard { port, managed, wsl } => {
             ensure!(
                 !port.is_empty() && !port.starts_with('-'),
                 "specify a fixture port"
             );
-            mcp(&["--rp2040-zero", &port], wsl)
+            let mut args = vec!["--rp2040-zero", &port];
+            if managed {
+                args.push("--managed");
+            }
+            mcp(&args, wsl)
         }
     }
 }

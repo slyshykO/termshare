@@ -38,7 +38,23 @@ and run `cargo xtask audit` from the repository root.
 
 ## Run the physical MCP check
 
-Install Plink on PATH and close other clients of the fixture port. From the Termshare repository root, replace `COM3` with the fixture's port. This writes to the selected device. Use only a board running this firmware.
+**Both modes write to the selected device.** Use only a dedicated board running this firmware. Close other clients. From the Termshare repository root, replace `COM3` with the verified COM name or absolute device path. Neither command flashes a board. On Windows, either command accepts `--wsl` for one Windows bridge launched through WSL2.
+
+### Managed port
+
+```sh
+cargo xtask check-board COM3 --managed
+```
+
+This mode uses the sibling helper at 115200 8N1 without flow control. It needs no Plink installation. A second monitor must fail to open the busy port. A controller synchronizes the fixture with CR, CR and `count`. Two live MCP bridges observe it. Only one receives hardware control and a keyboard turn. It arms `key`, then the human visits the manager and returns.
+
+The authorized bridge closes twice with the same request UUID. A standalone monitor must acquire and release the port without transmitting. The bridge reopens, repeats the old close and verifies the session UUID, helper PID and current open revision. Input with the old lease must fail. After a fresh keyboard grant, both bridges and the controller must see `byte=20` for Space. The standalone monitor must acquire the port again immediately after stop.
+
+The next-byte check relies on the fixture retaining its probe across ordinary port closes. It ignores LF directly after CR. USB disconnect clears the probe, and this firmware emits no boot banner. A missing response is a failed check. Inspect the fixture before repeating it. On a separate run, follow the [unplug and signal checklist](../../docs/hardware-checklist.md#managed-serial-ports). Record OS, driver, adapter, exclusive access, unplug results and measured DTR/RTS behavior in the [release matrix](../../docs/release-checks.md#managed-serial-verification-s6).
+
+### Legacy PTY
+
+Install Plink on PATH for the original check.
 
 ```sh
 cargo xtask check-board COM3

@@ -93,7 +93,10 @@ Press **Ctrl+]** then **m**, or run `termshare ui` separately. Press `p`
 for port status, close, reopen and hardware permissions. An observer can use
 `serial_status`. A separate [hardware grant](docs/mcp-v1.md#managed-serial-ports)
 allows `serial_close` and `serial_open` for the approved device. Either action
-may reset the board.
+may pulse DTR/RTS and reset the board. Keep both executables together.
+Wait for confirmed release before using another tool, then exit that tool before
+reopening. A new keyboard turn is required. **Ctrl+X goes to the device in
+managed mode.** See the [two-observer handoff](docs/usage.md#share-a-port-with-an-external-tool).
 
 For a PTY session with the standalone monitor, start it as a serial child.
 
@@ -167,7 +170,7 @@ A bridge with input can execute commands through the connected program, includin
 
 ## Test on a board
 
-The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in test checks two bridges, human takeover, exactly one physical action after retry and immediate port reuse. Normal host tests never open physical serial ports. The [Linux serial test](crates/termshare-serial/tests/terminal.rs) uses two private PTYs to check byte transfer, exit, port reuse and disconnect.
+The [RP2040-Zero fixture](hardware/rp2040-zero/README.md) is a standalone USB serial firmware project. It counts complete pings and reports the next key byte in hex. Its opt-in test checks two bridges, human takeover, exactly one physical action after retry and immediate port reuse. Normal host tests never open physical serial ports. The [managed PTY checks](crates/termshare-serial/tests/managed.rs) verify release, stale writes and open handle counts. The [Linux serial test](crates/termshare-serial/tests/terminal.rs) uses two private PTYs to check byte transfer, exit, port reuse and disconnect.
 
 On Windows, use `cr` or `none` with `--serial`. The daemon rejects LF and CRLF endings for serial MCP input and blocks MCP Ctrl+C for serial `plink.exe`. Human Ctrl+C stopped Plink in our test.
 
@@ -231,7 +234,8 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 | `cargo xtask check-release` | Package and test the extracted program with 24 real PTY children. Check session limits, process cleanup and daemon resource usage. |
 | `cargo xtask check-wsl` | From Windows, launch a Windows MCP bridge under WSL2 alongside a native bridge. |
 | `cargo xtask check-ssh` | Linux only. Use installed OpenSSH tools and disposable identities for an isolated stdio session. |
-| `cargo xtask check-board COM3 --wsl` | **Writes to hardware.** Verify the fixture and its port first. Omit `--wsl` to run both bridges natively. |
+| `cargo xtask check-board COM3 [--wsl]` | **Writes to hardware.** Verify the fixture and port first. Test Plink with two bridges. Add `--wsl` on Windows for one WSL bridge. |
+| `cargo xtask check-board COM3 --managed [--wsl]` | **Writes to hardware.** On the dedicated fixture, check exclusive access, duplicate close, independent access, reopen and the first byte after a fresh keyboard grant. |
 
 Archives and checksums go in `target/dist`. A package is a candidate until the [manual gates](docs/hardware-checklist.md) for the intended configuration have passed.
 

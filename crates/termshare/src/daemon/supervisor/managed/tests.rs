@@ -8,6 +8,61 @@ use std::sync::Arc;
 use termshare_core::{Error, ids::BridgeId, policy::Grant};
 use tokio::io::{DuplexStream, duplex};
 
+#[tokio::test]
+async fn incompatible_helpers_fail_before_any_open() {
+    for case in ["version", "launch", "capability", "warning"] {
+        let (mut stdin, mut requests) = duplex(4096);
+        let (mut replies, mut stdout) = duplex(4096);
+        let helper = async {
+            let frame = Frame::<Request>::receive(&mut requests)
+                .await
+                .unwrap()
+                .unwrap();
+            let Request::Hello { launch_id, .. } = frame.header else {
+                panic!()
+            };
+            Frame::from(Event::Ready {
+                version: if case == "version" {
+                    VERSION + 1
+                } else {
+                    VERSION
+                },
+                launch_id: if case == "launch" {
+                    Uuid::nil()
+                } else {
+                    launch_id
+                },
+                managed_serial: case != "capability",
+                warning: if case == "warning" { "" } else { LINE_WARNING }.into(),
+            })
+            .send(&mut replies)
+            .await
+            .unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            handshake(
+                &mut stdin,
+                &mut stdout,
+                "fixture".into(),
+                Settings::default()
+            ),
+            helper
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "invalid serial handshake",
+            "{case}"
+        );
+        drop(stdin);
+        assert!(
+            Frame::<Request>::receive(&mut requests)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
 // Hold the device reply independently of a successful write to the pipe.
 struct Peer {
     session: Arc<Handle>,

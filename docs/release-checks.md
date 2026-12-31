@@ -2,6 +2,21 @@
 
 The [native CI runs](https://github.com/slyshykO/termshare/actions/workflows/ci.yml) are the per-commit record. Check the exact revision and runner architecture before using an archive. CI artifacts are candidates. A green build alone does not qualify a serial or SSH combination.
 
+## Managed serial verification (S6)
+
+Local checks on 2026-12-31 used Rust 1.101.0 and the S6 working tree based on `5b0c319`. Use native CI results for the exact candidate before distributing it. Earlier Plink and session manager checks cover different builds.
+
+| OS and CPU | Driver and adapter | Exclusive access and reuse | Unplug | DTR / RTS |
+| --- | --- | --- | --- | --- |
+| Ubuntu 24.04.5 x64, kernel 7.0.0-56-generic | Linux devpts, private PTY pair | Competing monitor refused. Standalone access after close and stop passed. Eight cycles showed one helper descriptor while open and zero after close. | Dropping the PTY master ended the lease. Session and controller survived. Stale input failed and replaying the old close left the port disconnected. | No electrical lines |
+| Linux, physical device | Driver and adapter pending | Pending | Pending | Unmeasured |
+| Windows x64 | GNU target cross-checked only. Native build, driver and adapter pending. | Pending | Pending | Unmeasured |
+| macOS ARM64 | Cross-checked only. Native build, driver and adapter pending. | Pending | Pending | Unmeasured |
+
+On Linux, the two MCP observers and controller saw fresh simulated boot output after reopening. Only one bridge could control the port. An independent monitor claimed and released the device between close and open. A separate virtual run of `check-board --managed` used the host build of the RP2040-Zero protocol. The first byte after the new keyboard grant was Space (`20` hex). The fixture itself emits no boot banner.
+
+Use the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md#managed-serial-ports) to complete one row per physical combination. Include OS build, driver version, adapter identifiers, actual port, competing open result, recovery after unplug and any measured line pulses or reset. Keep physical tests opt-in.
+
 ## Session manager verification (M5)
 
 [GitHub Actions run 52804031667](https://github.com/slyshykO/termshare/actions/runs/52804031667)
@@ -57,7 +72,7 @@ on the listed hosts or devices.
 | macOS | Check the native job for the exact revision and CPU. | No local physical /dev/cu.* test or Intel qualification. |
 | Embedded Linux target | Pending hardware and a test SSH account. | Check the same shell through handoff and independent boot output during reset. |
 
-The board check closes every viewer, reconnects the human client, pairs two independent bridges, checks a counted action and its duplicate, takes back control, stops the child and immediately reopens the port. It arms the fixture's next-byte probe across reconnect and again across port reopen. The USB fixture treats LF immediately after CR as part of CRLF. It cannot certify electrical UART timing, BREAK, control lines or unplug recovery. Keep input unshared on unverified combinations. See the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md) for the remaining manual gates.
+The legacy Plink board check closes every viewer, reconnects the human client, pairs two independent bridges, checks a counted action and its duplicate, takes back control, stops the child and immediately reopens the port. It arms the fixture's next-byte probe across reconnect and again across port reopen. The USB fixture treats LF immediately after CR as part of CRLF. It cannot certify electrical UART timing, BREAK, control lines or unplug recovery. Keep input unshared on unverified combinations. See the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md) for the remaining manual gates.
 
 ## MCP board bring-up
 
@@ -78,9 +93,9 @@ The [setup instructions](https://github.com/slyshykO/termshare#audit-dependencie
 use the same tool version as the release workflow. Publication requires a
 successful scan of the application, xtask and RP2040-Zero lockfiles.
 
-Run `cargo xtask test` to test the application and the release tooling. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first.
+Run `cargo xtask test` to test the application and the release tooling. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first. Use `cargo xtask check-board COM3 --managed` to test managed access separately. Both commands write to the fixture.
 
-Run `cargo xtask package` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. It prints the combined executable size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs both extracted executables with a private runtime and only the install directory on PATH. It launches `termshare-serial --version` in a serial session without opening a device. Confirm the archive on a clean workstation before distribution.
+Run `cargo xtask package` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. It prints the combined executable size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs both extracted executables with a private runtime and only the install directory on PATH. It launches `termshare-serial --version` in a serial PTY session, then verifies a managed `--closed` start, status and stop. In a separate installation it checks missing and incompatible helpers and, on Unix, denied execute permission. Each failure must leave the session list empty. These checks never request a device open. Confirm the archive on a clean workstation before distribution.
 
 Run `cargo xtask check-release` for the native package checks on Windows, Linux or macOS. Before writing the archive and checksum to `target/dist`, xtask runs the extracted executable with a fresh daemon. Each of three batches starts eight shells, checks that the ninth is refused, stops the shells and verifies that the processes exited. The retained session count must return to eight or fewer within five seconds.
 

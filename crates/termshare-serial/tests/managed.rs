@@ -320,6 +320,35 @@ mod linux {
     }
 
     #[tokio::test]
+    async fn every_close_ack_releases_all_device_descriptors() {
+        let (_device, target) = pair();
+        let mut helper = Helper::ready(&target, Settings::default()).await;
+        let directory = format!("/proc/{}/fd", helper.0.id().unwrap());
+        let handles = || {
+            std::fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+                .filter(|path| path == std::path::Path::new(&target))
+                .count()
+        };
+        assert_eq!(handles(), 0);
+        for epoch in 1..=8 {
+            helper.open(&target, epoch).await;
+            assert_eq!(handles(), 1);
+            let op_id = 100 + epoch;
+            assert_eq!(
+                helper.call(Request::Close { op_id, epoch }).await,
+                Event::Closed { op_id, epoch }
+            );
+            assert_eq!(handles(), 0);
+            let _external =
+                tokio_serial::SerialStream::open(&tokio_serial::new(&target, 115200)).unwrap();
+        }
+        helper.send(Request::Shutdown {}).await;
+        helper.exit(true).await;
+    }
+
+    #[tokio::test]
     async fn a_failed_first_open_still_pins_the_selected_adapter() {
         use std::os::unix::fs::symlink;
 

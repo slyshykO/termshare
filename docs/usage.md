@@ -1,6 +1,6 @@
 # Termshare usage manual
 
-**For Termshare 0.4.0**
+**For the current source tree.** Check your installed commands with `termshare --help`.
 
 Termshare keeps a terminal program running when you disconnect. Start a shell,
 an SSH client or a serial monitor once, then return to the same program from
@@ -12,6 +12,7 @@ choose, type for a limited time.
 | Try Termshare without hardware | [First session](#first-session) |
 | Leave a program running or follow its output | [Manage sessions](#manage-sessions) |
 | Keep a UART open between terminals | [Serial consoles](#serial-consoles) |
+| Let one bridge release and reopen a UART | [Managed handoff example](#share-a-port-with-an-external-tool) |
 | Connect Codex or Claude Code | [Connect an MCP client](#connect-an-mcp-client) |
 | Let an assistant type and take back control | [Hand over the keyboard](#hand-over-the-keyboard) |
 | Watch for a prompt or diagnose a quiet boot | [Watch a board boot](#watch-a-board-boot) |
@@ -247,6 +248,93 @@ detach and `termshare stop board` to end the session.
 - For scripts, save the session UUID and the decimal `revision` from status. Use the UUID and `--expected-revision REVISION` on subsequent changes. On `revision_conflict` or `outcome_unknown`, inspect status again before deciding what to do. A lost reply cannot confirm release.
 - After an identity mismatch or an unplug with weak device identification, verify the hardware before stopping the old session and starting a new one. Existing `run --serial` sessions keep their original behavior.
 - With a controller attached, `termshare serial grant board BRIDGE --for 120s` records a hardware grant for one live observer for 1–300 seconds. `termshare serial revoke board BRIDGE` withdraws only that grant. `termshare take board` reclaims both hardware and keyboard control. While authorized, the bridge can use [managed serial tools](#mcp-tool-reference) to release and reopen this device.
+
+### Share a port with an external tool
+
+This example uses a dedicated RP2040-Zero running the Termshare test firmware.
+Use the verified port throughout. The example device accepts `count` followed
+by CR. Opening or closing the port may reset a board. Keep the controller
+attached in the first terminal.
+
+```sh
+termshare daemon start
+termshare serial start --name board --port /dev/ttyACM0
+```
+
+1. **Observe.** Connect two MCP clients. Have each call `list_sessions` and
+   match its full `bridge_id` with `termshare agents`. Replace `BRIDGE_A` and
+   `BRIDGE_B` below with those UUIDs. In a second terminal run
+
+   ```sh
+   termshare share board BRIDGE_A
+   termshare share board BRIDGE_B
+   termshare serial status board --json
+   ```
+
+   Both bridges can now call `list_sessions` for the session UUID and use
+   `serial_status` with that `session_id`. Each sees future output. Only the
+   owner sees the adapter details.
+
+2. **Delegate.** Grant A hardware access and a separate keyboard turn.
+   Leave B as an observer. A can yield the keyboard by closing the port.
+
+   ```sh
+   termshare serial grant board BRIDGE_A --for 120s
+   termshare give board BRIDGE_A --for 30s
+   ```
+
+3. **Close.** A calls `serial_status` again and uses its `control.control_id`
+   and current revision in `serial_close`. Substitute the actual session and
+   control UUIDs and generate a new request UUID. The revisions here assume
+   a successful initial open and no intervening changes.
+
+   ```json
+   {"session_id":"SESSION_UUID","control_id":"CONTROL_UUID","request_id":"2c18200d-b34e-42d3-92e3-09e684575227","expected_revision":"2"}
+   ```
+
+   Check for `closed` and verify current status before proceeding. A duplicate
+   can return the original receipt even after reopening. A lost reply requires
+   a status check. The old keyboard turn is over.
+
+4. **Use the port independently.** The owner runs the standalone monitor.
+   Exit it with **Ctrl+X** and wait for the process to finish. Termshare
+   cannot recover output emitted while the managed port was closed.
+
+   ```sh
+   termshare-serial --port /dev/ttyACM0
+   ```
+
+5. **Reopen.** A refreshes `serial_status` and calls `serial_open` with the
+   latest revision, current control ID and a different request UUID. If the
+   grant expired, the owner must grant hardware control again first.
+
+   ```json
+   {"session_id":"SESSION_UUID","control_id":"CONTROL_UUID","request_id":"8c256fa2-1531-44b0-9eaf-aea370eed397","expected_revision":"4"}
+   ```
+
+   Confirm `open` and the same session UUID and helper PID in owner status.
+   On a device with a boot banner, use the returned `stream_start` as the
+   `wait_for` cursor. This fixture stays quiet until queried.
+
+6. **Start a fresh keyboard turn.** Once the device is ready, the owner
+   can withdraw port control and give A permission to type.
+
+   ```sh
+   termshare serial revoke board BRIDGE_A
+   termshare give board BRIDGE_A --for 30s
+   ```
+
+   A reads the new `lease_id` and `next_seq` from `list_sessions` and calls
+   `send_input` once. A new turn starts at sequence 1.
+
+   ```json
+   {"session_id":"SESSION_UUID","lease_id":"NEW_LEASE_UUID","seq":1,"text":"count","ending":"cr"}
+   ```
+
+   Both observers can check for `count=` from the receipt's `before` cursor.
+   The owner runs `termshare take board` to reclaim input and `termshare stop board`
+   when finished. See [managed serial recovery](troubleshooting.md#managed-serial-recovery)
+   if a step fails.
 
 ### Record a boot log
 
@@ -565,7 +653,7 @@ for one. This reads connection and access state without typing into the session.
 | Registered client missing from `doctor` | Ask it to call `list_sessions` and check its MCP settings and executable path. |
 | Client sees no sessions or `not_found` | Compare the live bridge UUID and share the intended session with that UUID. |
 | `write_denied` or `lease_expired` | Check the current holder with `doctor`. Refresh `list_sessions` after the owner grants a turn. |
-| `unsupported_operation` | Compare daemon and client versions. Upgrade the daemon and restart the bridge for extended waits. |
+| `unsupported_operation` | Compare daemon and client versions. Upgrade the daemon and restart the bridge for managed serial tools or extended waits. |
 | Terminal left in raw mode on Unix | Type `stty sane` followed by **Ctrl+J**, then run `reset`. |
 
 ## Shutdown and upgrades

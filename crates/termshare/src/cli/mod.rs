@@ -37,7 +37,7 @@ enum Command {
         /// Local Ctrl+KEY prefix for the controller menu, detach and help.
         #[arg(long, default_value = "]", value_parser = prefix_key)]
         prefix: char,
-        /// Use conservative settings for a serial client.
+        /// Run a serial client in a PTY. For managed close and reopen use 'termshare serial start'.
         #[arg(long)]
         serial: bool,
         /// Forward SSH_AUTH_SOCK from this caller.

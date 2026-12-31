@@ -19,7 +19,6 @@ mod board;
 mod bringup;
 #[path = "common/client.rs"]
 mod client;
-#[cfg(target_os = "linux")]
 #[path = "common/helper.rs"]
 mod helper;
 #[path = "mcp/manager.rs"]
@@ -59,6 +58,22 @@ fn wait_for_marker(marker: &str) {
 
 struct Runtime(tempfile::TempDir);
 impl Runtime {
+    fn start_managed_daemon(&self) {
+        let suffix = env::consts::EXE_SUFFIX;
+        let exe = self.0.path().join(format!("termshare{suffix}"));
+        let helper = self.0.path().join(format!("termshare-serial{suffix}"));
+        fs::copy(env!("CARGO_BIN_EXE_termshare"), &exe).unwrap();
+        fs::copy(helper::helper_path(), helper).unwrap();
+        assert!(
+            Command::new(exe)
+                .args(["daemon", "start"])
+                .env("TERMSHARE_RUNTIME_DIR", self.0.path().join("runtime"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
     fn cli(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_termshare"));
         cmd.current_dir(self.0.path())
@@ -356,11 +371,13 @@ fn main() {
         return check_ssh(&env::args().nth(2).expect("use cargo xtask check-ssh"));
     }
     if env::args().nth(1).as_deref() == Some("--rp2040-zero") {
-        return board::run(
-            &env::args()
-                .nth(2)
-                .expect("specify the fixture's serial port"),
-        );
+        let port = env::args()
+            .nth(2)
+            .expect("specify the fixture's serial port");
+        if env::args().nth(3).as_deref() == Some("--managed") {
+            return board::managed(&port);
+        }
+        return board::run(&port);
     }
     if env::args().nth(1).as_deref() == Some("--input-child") {
         crossterm::terminal::enable_raw_mode().unwrap();

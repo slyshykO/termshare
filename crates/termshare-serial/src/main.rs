@@ -19,7 +19,7 @@ use tokio_serial::SerialStream;
     version,
     about,
     arg_required_else_help = true,
-    after_help = "USB filters match substrings or quoted wildcard patterns (* and ?).\nPress Ctrl+X to close the port. Ctrl+C and Ctrl+D go to the device."
+    after_help = "USB filters match substrings or quoted wildcard patterns (* and ?).\nPress Ctrl+X to close the port. Ctrl+C and Ctrl+D go to the device.\nFor managed close and reopen, see termshare serial --help."
 )]
 struct Options {
     /// List matching ports without opening them.

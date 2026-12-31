@@ -8,17 +8,7 @@ fn change(id: &str, control: &Value, revision: &str) -> Value {
 
 pub(super) fn check() {
     let rt = Runtime(tempfile::tempdir().unwrap());
-    let exe = rt.0.path().join("termshare");
-    fs::copy(env!("CARGO_BIN_EXE_termshare"), &exe).unwrap();
-    fs::copy(helper::helper_path(), rt.0.path().join("termshare-serial")).unwrap();
-    assert!(
-        Command::new(exe)
-            .args(["daemon", "start"])
-            .env("TERMSHARE_RUNTIME_DIR", rt.0.path().join("runtime"))
-            .status()
-            .unwrap()
-            .success()
-    );
+    rt.start_managed_daemon();
     let (mut device, target) = pty::pair();
     let id = rt.ok(&[
         "serial",
@@ -259,10 +249,17 @@ pub(super) fn check() {
     );
     assert_eq!(owner()["state"], "closed");
     let fresh = grant(&new_id, "60s");
-    assert_eq!(
-        b.call("serial_open", change(&id, &fresh, "8"))["data"]["revision"],
-        "10"
-    );
+    let opened = b.call("serial_open", change(&id, &fresh, "8"));
+    assert_eq!(opened["data"]["revision"], "10");
+    device.write_all(b"fresh boot>").unwrap();
+    for observer in [&mut a, &mut b] {
+        let wait = observer.call(
+            "wait_for",
+            json!({"session_id":id,"cursor":opened["data"]["stream_start"],"literal":"fresh boot>"}),
+        );
+        assert_eq!(wait["data"]["status"], "matched");
+    }
+    controller.wait("fresh boot>").unwrap();
     rt.ok(&["give", &id, &new_id, "--for", "60s"]);
     let lease = b.list()["sessions"][0]["lease"]["lease_id"].clone();
     let send = b.call(
@@ -271,14 +268,61 @@ pub(super) fn check() {
     );
     assert_eq!(send["data"]["written_bytes"], 1);
     pty::expect(&mut device, b"Z");
+    // Replay a completed close across an unplug with the same live grant.
+    let late = change(&id, &fresh, "10");
+    let receipt = b.call("serial_close", late.clone());
+    assert_eq!(receipt["data"]["revision"], "12");
+    assert_eq!(
+        b.call("serial_open", change(&id, &fresh, "12"))["data"]["revision"],
+        "14"
+    );
+    rt.ok(&["give", &id, &new_id, "--for", "60s"]);
+    let lease = b.list()["sessions"][0]["lease"]["lease_id"].clone();
+    assert!(lease.is_string());
+    drop(device);
+    until(|| owner()["state"] == "disconnected");
+    let unplugged = owner();
+    assert_eq!(unplugged["pid"], original["pid"]);
+    assert_eq!(unplugged["session_state"], "running");
+    assert_eq!(unplugged["controller_attached"], true);
+    assert_eq!(
+        a.call("serial_status", status.clone())["data"]["state"],
+        "disconnected"
+    );
+    assert!(b.list()["sessions"][0].get("lease").is_none());
+    assert_eq!(
+        b.call(
+            "send_key",
+            json!({"session_id":id,"lease_id":lease,"seq":1,"key":"Space"})
+        )["error"]["code"],
+        "port_changed"
+    );
+    assert_eq!(b.call("serial_close", late), receipt);
+    assert_eq!(owner()["revision"], unplugged["revision"]);
+    assert_eq!(owner()["state"], "disconnected");
     a.close();
     b.close();
     controller.input.write_all(b"\x1dd").unwrap();
     controller.finish(true).unwrap();
     rt.ok(&["stop", &id]);
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(target)
-        .unwrap();
+
+    check_fixture();
+}
+
+// Drive the opt-in managed scenario with a private PTY and an exact byte script.
+// Hold the slave so the master can wait for input across deliberate closes.
+fn check_fixture() {
+    let (mut device, target) = pty::pair();
+    let _slave = fs::File::open(&target).unwrap();
+    let fixture = thread::spawn(move || {
+        pty::expect(&mut device, b"\r\rcount\r");
+        device.write_all(b"count=7\r\n").unwrap();
+        pty::expect(&mut device, b"key\r");
+        device.write_all(b"key> ").unwrap();
+        pty::expect(&mut device, b" ");
+        device.write_all(b"byte=20\r\n").unwrap();
+        device
+    });
+    board::managed(&target);
+    let _device = fixture.join().unwrap();
 }

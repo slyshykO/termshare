@@ -13,6 +13,13 @@ use serde_json::{Value, json};
 use termshare_serial_protocol::{Ending, Flow, LINE_WARNING, Parity, Settings};
 
 #[derive(Args)]
+#[command(
+    after_help = "Keep termshare-serial beside the daemon executable. Use start --closed to defer device access.
+Opening or closing may pulse DTR/RTS and reset the board. Ctrl+X is device input here.
+Wait for closed before using another tool. Exit that tool before open.
+With a controller attached, share grants observation, serial grant allows open/close,
+and give starts a keyboard turn. After reopening, use give again for agent input."
+)]
 pub(super) struct Serial {
     /// Print one machine-readable result. Starting in JSON mode implies --detached.
     #[arg(long, global = true)]

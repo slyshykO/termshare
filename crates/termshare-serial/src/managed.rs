@@ -442,6 +442,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unplug_mid_message_does_not_resume_on_a_fresh_handle() {
+        let device = Device::default();
+        let (mut port, peer) = device.open(0).unwrap();
+        let line = Settings::default();
+        let mut writes = Writes::default();
+        writes
+            .send(&mut port, 1, 0, false, b"a", line)
+            .await
+            .unwrap();
+        drop(peer);
+        assert_eq!(
+            writes.send(&mut port, 1, 1, true, b"b", line).await,
+            Err(Code::OutcomeUnknown)
+        );
+        drop(port);
+        assert_eq!(device.counts().handles, 0);
+        let (mut port, _peer) = device.open(0).unwrap();
+        let mut fresh = Writes::default();
+        assert_eq!(
+            fresh.send(&mut port, 1, 1, true, b"b", line).await,
+            Err(Code::InvalidPart)
+        );
+        fresh.send(&mut port, 1, 0, true, b"Z", line).await.unwrap();
+        drop(port);
+        let counts = device.counts();
+        assert_eq!(counts.sent, b"aZ");
+        assert_eq!((counts.opens, counts.closes, counts.handles), (2, 2, 0));
+    }
+
+    #[tokio::test]
     async fn partial_and_stalled_writes_are_uncertain_and_never_repeated() {
         for limit in [Some(3), None] {
             let device = Device::default();

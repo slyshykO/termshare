@@ -9,6 +9,11 @@
 - Use `termshare serial start`, `status`, `close` and `open` to release a port for another program and reattach it to the same session. The owner CLI supports JSON, revision checks and separate timed hardware grants through `serial grant` and `serial revoke`.
 - Press `p` in `termshare ui` or the attached manager to inspect a managed serial port, close or reopen it, and manage hardware grants separately from keyboard turns. The panel checks the revision before applying a confirmed change.
 - MCP observers can use `serial_status`. A separate timed hardware grant enables `serial_close` and `serial_open` for the pinned device. The daemon checks the revision and remembers up to 64 requests per grant to prevent duplicate transitions.
+- Added `cargo xtask check-board PORT --managed` for the dedicated RP2040-Zero fixture. Release checks verify the extracted helper without opening a device.
+
+### Fixed
+
+- The attachment now waits for the daemon's keyboard state before displaying control, so the first keys after attaching to a managed port use the current input generation.
 
 ## 0.4.4 - 2026-12-30
 
