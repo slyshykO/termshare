@@ -183,7 +183,7 @@ fn archive_name(version: &str, host: &str) -> String {
     format!("{name}-{host}.{}", archive::EXTENSION)
 }
 
-pub(super) fn build(check_resources: bool) -> Result<()> {
+pub(super) fn build(check_resources: bool, install_parent: Option<&Path>) -> Result<()> {
     let rustc = output(Command::new("rustc").arg("-vV"))?;
     let host = rustc
         .lines()
@@ -242,5 +242,11 @@ pub(super) fn build(check_resources: bool) -> Result<()> {
     fs::rename(path, dest.join(&name))?;
     fs::rename(work.path().join(&checksum), dest.join(checksum))?;
     print!("{line}");
+    if let Some(parent) = install_parent {
+        let app = parent.join("termshare");
+        archive::install(install.path(), &app)
+            .with_context(|| format!("could not install into {}", app.display()))?;
+        println!("Installed release in {}", app.display());
+    }
     Ok(())
 }

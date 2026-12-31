@@ -1,12 +1,44 @@
 //! Native containers with the same flat install layout on every host.
 use super::{DOCS, EXE, NOTICES, SERIAL};
-use anyhow::Result;
-use std::{fs::File, path::Path};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::{self, File},
+    path::Path,
+};
 
 pub(super) const EXTENSION: &str = if cfg!(windows) { "zip" } else { "tar.gz" };
 
 fn entries() -> impl Iterator<Item = &'static str> {
     [EXE, SERIAL, NOTICES].into_iter().chain(DOCS)
+}
+
+pub(super) fn install(extracted: &Path, app: &Path) -> Result<()> {
+    fs::create_dir_all(app)?;
+    ensure!(
+        app.symlink_metadata()?.is_dir(),
+        "expected a real installation directory"
+    );
+    // Stage every file before replacing any of them. Same-filesystem renames
+    // avoid truncating running executables and preserve unrelated local files.
+    let staging = tempfile::tempdir_in(app)?;
+    for name in entries() {
+        let dest = app.join(name);
+        match dest.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_file(),
+                "expected a regular file at {}",
+                dest.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        fs::copy(extracted.join(name), staging.path().join(name))?;
+    }
+    for name in entries() {
+        fs::rename(staging.path().join(name), app.join(name))
+            .with_context(|| format!("could not replace {name}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

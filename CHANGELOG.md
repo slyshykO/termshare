@@ -4,6 +4,8 @@
 
 ### Added
 
+- `cargo xtask publish` replaces the removed `cargo xtask package` command and builds a tested local archive and checksum. Use `-d DIR` or `--directory DIR` to also install or update the release in `DIR/termshare`.
+
 - Added a private managed mode to `termshare-serial` that can release and reopen a serial port in the same process. Existing standalone and PTY sessions keep their current behavior.
 - Added the internal managed serial session backend. Closing the port preserves the session and transcript, ends the keyboard turn and interrupts pending waits. Managed writes require helper acknowledgement.
 - Use `termshare serial start`, `status`, `close` and `open` to release a port for another program and reattach it to the same session. The owner CLI supports JSON, revision checks and separate timed hardware grants through `serial grant` and `serial revoke`.

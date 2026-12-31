@@ -1,7 +1,13 @@
 //! Host-only tasks. Never contact an SSH host or a board as part of packaging.
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use std::{env, ffi::OsString, fs, path::Path, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 mod audit;
 mod package;
@@ -24,9 +30,13 @@ enum Task {
         #[arg(value_name = "X.Y.Z")]
         version: String,
     },
-    /// Build a native archive, generate notices and test the extracted program.
-    Package,
-    /// Package and additionally check resource limits and repeated PTY cleanup.
+    /// Create a tested local release in target/dist without uploading or tagging.
+    Publish {
+        /// Also install or update the packaged files in DIR/termshare.
+        #[arg(short, long, value_name = "DIR")]
+        directory: Option<PathBuf>,
+    },
+    /// Build and test the archive, then check resource limits and repeated PTY cleanup.
     CheckRelease,
     /// Launch one Windows MCP bridge from the default WSL distribution.
     CheckWsl,
@@ -155,6 +165,7 @@ fn check_ssh() -> Result<()> {
 
 fn main() -> Result<()> {
     let task = Task::parse();
+    let caller = env::current_dir()?;
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     match task {
         Task::Audit => audit::check(run),
@@ -182,8 +193,11 @@ fn main() -> Result<()> {
             )
         }
         Task::SetVersion { version } => version::set_version(Path::new("."), &version),
-        Task::Package => package::build(false),
-        Task::CheckRelease => package::build(true),
+        Task::Publish { directory } => {
+            let parent = directory.map(|dir| caller.join(dir));
+            package::build(false, parent.as_deref())
+        }
+        Task::CheckRelease => package::build(true, None),
         Task::CheckWsl => mcp(&[], true),
         Task::CheckSsh => check_ssh(),
         Task::CheckBoard { port, managed, wsl } => {
@@ -203,6 +217,31 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_subcommand_is_removed() {
+        assert!(Task::try_parse_from(["xtask", "package"]).is_err());
+    }
+
+    #[test]
+    fn publish_accepts_one_optional_install_parent() {
+        assert!(matches!(
+            Task::parse_from(["xtask", "publish"]),
+            Task::Publish { directory: None }
+        ));
+        for flag in ["-d", "--directory"] {
+            let args = ["xtask", "publish", flag, "my bin"];
+            assert!(matches!(
+                Task::parse_from(args),
+                Task::Publish { directory: Some(dir) } if dir == Path::new("my bin")
+            ));
+            assert!(Task::try_parse_from(&args[..3]).is_err());
+            assert!(Task::try_parse_from(["xtask", "publish", flag, ""]).is_err());
+            assert!(Task::try_parse_from(["xtask", "publish", flag, "-d"]).is_err());
+        }
+        assert!(Task::try_parse_from(["xtask", "publish", "bin"]).is_err());
+        assert!(Task::try_parse_from(["xtask", "publish", "-d", "a", "--directory", "b"]).is_err());
+    }
 
     fn run_args(args: &[&str]) -> Vec<OsString> {
         let Task::Run(options) =

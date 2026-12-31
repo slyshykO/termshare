@@ -230,12 +230,18 @@ Run `cargo xtask --help` from the repository root. The alias builds the tool for
 | `cargo xtask run [--release] [-p PACKAGE] [-- ARGS...]` | Run `termshare` by default. Select another package with `-p` or `--package`. Pass program arguments after `--`. |
 | `cargo xtask test [--release]` | Test the application and xtask. Release tests use disposable Git repositories and a local-only remote. |
 | `cargo xtask set-version X.Y.Z` | Update the workspace version and [changelog](CHANGELOG.md). **Commits, tags and pushes** the release and all local tags. See [Release a version](#release-a-version). |
-| `cargo xtask package` | Native release build, notices for the compiled dependencies, SHA-256 and a private install test. Requires only the Rust toolchain. |
+| `cargo xtask publish [-d DIR]` | Build and test a native release archive with dependency notices and a SHA-256 checksum. Optionally install or update `DIR/termshare`. |
 | `cargo xtask check-release` | Package and test the extracted program with 24 real PTY children. Check session limits, process cleanup and daemon resource usage. |
 | `cargo xtask check-wsl` | From Windows, launch a Windows MCP bridge under WSL2 alongside a native bridge. |
 | `cargo xtask check-ssh` | Linux only. Use installed OpenSSH tools and disposable identities for an isolated stdio session. |
 | `cargo xtask check-board COM3 [--wsl]` | **Writes to hardware.** Verify the fixture and port first. Test Plink with two bridges. Add `--wsl` on Windows for one WSL bridge. |
 | `cargo xtask check-board COM3 --managed [--wsl]` | **Writes to hardware.** On the dedicated fixture, check exclusive access, duplicate close, independent access, reopen and the first byte after a fresh keyboard grant. |
+
+For a local install, run `cargo xtask publish -d ~/bin` or use `--directory`
+with the parent directory. Run `~/bin/termshare/termshare --version` to check it.
+Both executables, the guides, sample `codex.toml` and notices are replaced on
+update. Other files are left alone. Finish active sessions and stop the old
+daemon before updating. Publishing is local and leaves Git and the version unchanged.
 
 Archives and checksums go in `target/dist`. A package is a candidate until the [manual gates](docs/hardware-checklist.md) for the intended configuration have passed.
 
@@ -260,7 +266,7 @@ target is required.
 Review warnings such as unmaintained crates. Under the default policy these
 remain advisory. A vulnerability or a failed scan makes the command fail.
 The tag workflow runs this check once on Linux before publication. Local
-builds, `package` and `check-release` can run independently of the audit.
+builds, `publish` and `check-release` can run independently of the audit.
 
 ### Release a version
 

@@ -45,7 +45,7 @@ Rust 1.101.0 on 2026-12-30.
 With `cargo +stable build --release --locked -p termshare` on
 `x86_64-unknown-linux-gnu`, the clean application grew from 5,072,336 bytes
 at `0a5e91a` to 5,461,608 bytes at `9a2a1df` (+389,272 bytes, 7.67%).
-This measures the complete change since M0. The package task builds both
+This measures the complete change since M0. The packaging process builds both
 executables with an explicit host target and reported 6,667,880 bytes
 combined for the clean candidate.
 
@@ -95,7 +95,7 @@ successful scan of the application, xtask and RP2040-Zero lockfiles.
 
 Run `cargo xtask test` to test the application and the release tooling. Use `cargo xtask check-wsl` on Windows with WSL2 interop or `cargo xtask check-ssh` on Linux with OpenSSH client and server tools. For `cargo xtask check-board COM3 --wsl` use only the [dedicated firmware](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) and verify its port first. Use `cargo xtask check-board COM3 --managed` to test managed access separately. Both commands write to the fixture.
 
-Run `cargo xtask package` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. It prints the combined executable size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs both extracted executables with a private runtime and only the install directory on PATH. It launches `termshare-serial --version` in a serial PTY session, then verifies a managed `--closed` start, status and stop. In a separate installation it checks missing and incompatible helpers and, on Unix, denied execute permission. Each failure must leave the session list empty. These checks never request a device open. Confirm the archive on a clean workstation before distribution.
+Run `cargo xtask publish` to build a native ZIP on Windows or a gzip-compressed tar archive on Linux and macOS. It prints the combined executable size, dependency count, startup time and SHA-256, then publishes the tested archive and checksum under `target/dist`. The install check runs both extracted executables with a private runtime and only the install directory on PATH. It launches `termshare-serial --version` in a serial PTY session, then verifies a managed `--closed` start, status and stop. In a separate installation it checks missing and incompatible helpers and, on Unix, denied execute permission. Each failure must leave the session list empty. These checks never request a device open. Confirm the archive on a clean workstation before distribution.
 
 Run `cargo xtask check-release` for the native package checks on Windows, Linux or macOS. Before writing the archive and checksum to `target/dist`, xtask runs the extracted executable with a fresh daemon. Each of three batches starts eight shells, checks that the ninth is refused, stops the shells and verifies that the processes exited. The retained session count must return to eight or fewer within five seconds.
 
