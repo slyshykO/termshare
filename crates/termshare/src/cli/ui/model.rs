@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use termshare_core::policy::MAX_INPUT_LEASE;
 
 use super::access::{Action, Outcome, Pending};
+use super::port::{self, Ports};
 use crate::ipc::wire::{BridgeInfo, GrantInfo, Info};
 
 #[derive(Clone)]
@@ -55,6 +56,7 @@ impl Selection {
     }
 }
 
+const PORT_DURATIONS: [u16; 5] = [15, 30, 60, 120, 300];
 const DEFAULT_INPUT_LEASE: Duration = Duration::from_mins(1);
 const DURATIONS: &[Duration] = &[
     Duration::from_secs(15),
@@ -76,6 +78,9 @@ pub struct Model {
     pub sessions: Vec<Info>,
     pub bridges: Vec<BridgeInfo>,
     pub help: bool,
+    pub ports: Ports,
+    pub port_dialog: bool,
+    port_duration_index: usize,
     pub return_to_session: bool,
     pub epoch: u64,
     pub check_number: u64,
@@ -97,6 +102,9 @@ impl Model {
             sessions: vec![],
             bridges: vec![],
             help: false,
+            ports: Ports::new(),
+            port_dialog: false,
+            port_duration_index: 2,
             return_to_session: false,
             epoch: 0,
             check_number: 0,
@@ -131,6 +139,9 @@ impl Model {
             self.notice = None;
         }
         self.connection = Connection::Online;
+        if self.selected_port().is_none() {
+            self.port_dialog = false;
+        }
         self.validate(now);
         self.reconcile_action();
     }
@@ -162,9 +173,17 @@ impl Model {
         DURATIONS[self.duration_index].as_secs() as u16
     }
 
+    pub fn port_seconds(&self) -> u16 {
+        PORT_DURATIONS[self.port_duration_index]
+    }
+
     pub fn cycle_duration(&mut self, forward: bool) {
-        let len = DURATIONS.len();
-        self.duration_index = (self.duration_index + if forward { 1 } else { len - 1 }) % len;
+        let (index, len) = if self.port_dialog {
+            (&mut self.port_duration_index, PORT_DURATIONS.len())
+        } else {
+            (&mut self.duration_index, DURATIONS.len())
+        };
+        *index = (*index + if forward { 1 } else { len - 1 }) % len;
     }
 
     pub fn seconds_left(&self, duration: Duration, now: Instant) -> u64 {
@@ -186,6 +205,10 @@ impl Model {
             .filter_map(|b| Some(Duration::from_millis(grant(b, selected?)?.remaining_ms?)));
         sessions
             .chain(bridges)
+            .chain(
+                self.selected_port()
+                    .and_then(|p| Some(Duration::from_millis(p.control.as_ref()?.remaining_ms))),
+            )
             .filter_map(|duration| {
                 let seconds = self.seconds_left(duration, now).checked_sub(1)?;
                 self.observed
@@ -197,11 +220,12 @@ impl Model {
     // List and Agents are separate observations. Do not infer revocation or
     // expiry from a mismatched pair or a local countdown reaching zero.
     pub fn updating(&self, session: &Info, now: Instant) -> bool {
-        inconsistent(
-            session,
-            &self.bridges,
-            now.saturating_duration_since(self.observed),
-        )
+        let elapsed = now.saturating_duration_since(self.observed);
+        inconsistent(session, &self.bridges, elapsed)
+            || self
+                .ports
+                .get(&session.session_id)
+                .is_some_and(|p| port::inconsistent(session, p, &self.bridges, elapsed))
     }
 }
 

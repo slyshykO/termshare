@@ -12,10 +12,11 @@ use tokio::{
 use super::{
     access::{Action, Intent, Outcome, Pending},
     model::Scope,
+    port::Ports,
 };
 use crate::ipc::{
     client::{Client, Rejected},
-    wire::{BridgeInfo, Info, InputStatus, Owner},
+    wire::{BridgeInfo, Info, InputStatus, Owner, SerialStatus},
 };
 
 const PERIOD: Duration = Duration::from_secs(1);
@@ -24,6 +25,7 @@ const REFRESH_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Snapshot {
     pub sessions: Vec<Info>,
+    pub ports: Ports,
     pub bridges: Vec<BridgeInfo>,
     pub observed: Instant,
     pub check: Option<u64>,
@@ -36,6 +38,11 @@ impl Snapshot {
             .iter()
             .flat_map(|b| &b.grants)
             .filter_map(|g| g.remaining_ms)
+            .chain(
+                self.ports
+                    .values()
+                    .filter_map(|p| Some(p.control.as_ref()?.remaining_ms)),
+            )
             .filter(|&ms| ms > 0)
             .map(Duration::from_millis)
             .fold(PERIOD, Duration::min)
@@ -47,15 +54,36 @@ async fn fetch(client: Option<Client>, scope: Scope) -> Result<(Client, Snapshot
         Some(client) => client,
         None => Client::connect().await?,
     };
-    let sessions = match scope {
+    let sessions: Vec<Info> = match scope {
         Scope::All => client.call(Owner::List {}).await?,
         Scope::Attached { session_id } => vec![client.call(Owner::Info { session_id }).await?],
     };
+    let mut ports = Ports::new();
+    if sessions.iter().any(|s| s.serial)
+        && client.call::<serde_json::Value>(Owner::Ping {}).await?["serial_control_v1"] == true
+    {
+        for s in sessions.iter().filter(|s| s.serial) {
+            let op = Owner::SerialStatus {
+                session_id: s.session_id.clone(),
+            };
+            match client.call::<SerialStatus>(op).await {
+                Ok(port) if port.managed_serial => {
+                    ports.insert(s.session_id.clone(), port);
+                }
+                Ok(_) => {}
+                Err(e)
+                    if e.downcast_ref::<Rejected>()
+                        .is_some_and(|r| r.code == "not_managed_serial") => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
     let bridges = client.call(Owner::Agents {}).await?;
     Ok((
         client,
         Snapshot {
             sessions,
+            ports,
             bridges,
             observed: Instant::now(),
             check: None,
@@ -179,23 +207,28 @@ impl Action {
             Self::Take(session_id) => Owner::Take { session_id },
             Self::Confirmed(intent, target, _) => {
                 let session_id = target.session_id;
-                let bridge_id = target.bridge_id;
+                let bridge_id = target.bridge.map(|b| b.id);
                 match intent {
+                    Intent::Port(action) => action.operation(
+                        session_id,
+                        target.port.expect("verified port").revision,
+                        bridge_id,
+                    ),
                     Intent::Share => Owner::Share {
                         session_id,
-                        bridge_id,
+                        bridge_id: bridge_id.expect("verified bridge"),
                         history: false,
                         screen: false,
                     },
                     Intent::Give(seconds) => Owner::Give {
                         session_id,
-                        bridge_id,
+                        bridge_id: bridge_id.expect("verified bridge"),
                         ttl_ms: u64::from(seconds) * 1000,
                         allow_detached: false,
                     },
                     Intent::Revoke => Owner::Revoke {
                         session_id,
-                        bridge_id,
+                        bridge_id: bridge_id.expect("verified bridge"),
                     },
                 }
             }
@@ -229,6 +262,13 @@ pub async fn submit(
         },
         _ => return Outcome::NotSent,
     };
+    if matches!(action, Action::Confirmed(Intent::Port(_), ..)) {
+        return match client.call::<SerialStatus>(action.operation()).await {
+            Ok(_) => Outcome::Accepted,
+            Err(e) if e.is::<Rejected>() => Outcome::Rejected,
+            Err(_) => Outcome::Unknown,
+        };
+    }
     let operation = action.operation();
     let result = if matches!(operation, Owner::Give { .. }) {
         client

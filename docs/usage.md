@@ -218,7 +218,16 @@ termshare serial start --name board --port /dev/ttyUSB1 --baud 115200 --detached
 termshare attach board
 ```
 
-In another terminal, check the device and close the port.
+To use the [session manager](#manage-access-in-the-terminal-panel), press
+**Ctrl+]** then **m**, or run `termshare ui` in another terminal and select
+`board`. Press `p` for port controls. Check the full session ID, device and
+baud, then press `c` and confirm with `y`. Wait for **closed** before
+starting the other program. Once it releases the port, use `o` and confirm
+with `y`. Press Escape to leave port controls or `q` to close the manager.
+Neither action changes the port. A **running** session with a **closed**
+port is normal. Sessions started with `run --serial` show **unsupported**.
+
+You can also check and close the port from another terminal.
 
 ```sh
 termshare serial status board --json
@@ -365,11 +374,26 @@ use Left/Right to select a bridge. Compare the full bridge UUID with
 | `s` | Share future output, including echoed input. The panel leaves existing grants unchanged. |
 | `[` / `]` | Choose 15s, 30s, 60s, 2m, 5m, 10m, 15m, 30m, 1h, 2h or 3h. The default is 60s. |
 | `g` | Give the observing bridge keyboard access for the selected duration. Verify a clean prompt in terminal A first. The bridge can run arbitrary commands during its turn. |
-| `t` | Immediately reclaim input for the selected session, regardless of the highlighted bridge. Observation continues. |
-| `r` | Remove the selected bridge's read and input access for this session. |
+| `p` | Show managed port controls for this session. Opening the dialog has no effect on the device. |
+| `t` | Immediately reclaim input and hardware control for the selected session, regardless of the highlighted bridge. Observation continues. |
+| `r` | Remove the selected bridge's read, input and hardware access for this session. |
 | `?` | Show or dismiss help. |
 | Escape | Dismiss a dialog or help. On the main screen, close the panel. |
 | `q` | Close the panel from any screen. Sessions and grants stay active. |
+
+**Inside port controls**, Left/Right selects a bridge. The Hardware column
+shows read-only access or the time left on a separate hardware grant.
+Use `[` or `]` to select 15, 30, 60, 120 or 300 seconds, then `g` to grant
+hardware control. Use `r` here to revoke hardware control alone. Both leave
+keyboard and read permissions unchanged. A hardware grant requires a live
+observer, an attached controller and a previously opened device. MCP port
+commands are planned for S5.
+
+The panel rechecks the device revision and permissions before submitting
+a change. Other owner clients can still change grants after the check.
+Verify the resulting state. If the device path cannot fit in the
+confirmation, use the serial CLI. If a reply is lost, check
+`termshare serial status board` before taking any further action.
 
 For share, give and revoke, check both UUIDs and press `y` within ten
 seconds. Press `n` or Escape to cancel. Enter never confirms. Avoid pasting

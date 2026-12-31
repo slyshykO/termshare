@@ -2,23 +2,31 @@
 use std::time::{Duration, Instant};
 
 use super::model::{Connection, Model, Scope, grant, inconsistent};
-use crate::ipc::wire::{BridgeInfo, Info};
+use super::port::{self, PortAction, PortTarget};
+use crate::ipc::wire::{BridgeInfo, Info, SerialStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intent {
     Share,
     Give(u16),
     Revoke,
+    Port(PortAction),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct BridgeTarget {
+    pub id: String,
+    pub label: String,
+    grant: Option<(bool, bool)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Target {
     pub session_id: String,
-    pub bridge_id: String,
     pub alias: String,
-    pub label: String,
+    pub bridge: Option<BridgeTarget>,
+    pub port: Option<PortTarget>,
     epoch: u64,
-    grant: Option<(bool, bool)>,
     state: String,
     writer: Option<String>,
     holder: Option<String>,
@@ -37,7 +45,7 @@ pub struct Pending {
 
 #[derive(Clone)]
 pub enum Action {
-    Confirmed(Intent, Target, Instant),
+    Confirmed(Intent, Box<Target>, Instant),
     Take(String),
 }
 
@@ -51,9 +59,27 @@ pub enum Outcome {
 }
 
 impl Target {
-    fn observe(intent: Intent, s: &Info, b: &BridgeInfo, epoch: u64) -> Result<Self, &'static str> {
-        let access = grant(b, s);
+    fn observe(
+        intent: Intent,
+        s: &Info,
+        b: Option<&BridgeInfo>,
+        port: Option<&SerialStatus>,
+        epoch: u64,
+    ) -> Result<Self, &'static str> {
+        let bridge = match intent {
+            Intent::Port(PortAction::Open | PortAction::Close) => None,
+            _ => Some(b.ok_or("Select a live bridge first.")?),
+        };
+        let access = bridge.and_then(|b| grant(b, s));
         match intent {
+            Intent::Port(action) => {
+                action.check(s, port.ok_or("Managed port unavailable.")?, bridge)?
+            }
+            Intent::Give(_)
+                if port.is_some_and(|p| p.state != termshare_serial_protocol::State::Open) =>
+            {
+                return Err("Open the managed port before giving input.");
+            }
             Intent::Share if access.is_some() => {
                 return Err("Already shared. Existing history and screen access are unchanged.");
             }
@@ -82,11 +108,14 @@ impl Target {
         }
         Ok(Self {
             session_id: s.session_id.clone(),
-            bridge_id: b.bridge_id.clone(),
+            bridge: bridge.map(|b| BridgeTarget {
+                id: b.bridge_id.clone(),
+                label: b.label.clone(),
+                grant: access.map(|g| (g.history, g.screen)),
+            }),
+            port: port.map(PortTarget::from),
             alias: s.name.clone(),
-            label: b.label.clone(),
             epoch,
-            grant: access.map(|g| (g.history, g.screen)),
             state: s.state.clone(),
             writer: s.writer.clone(),
             holder: s.input.holder.clone(),
@@ -106,11 +135,11 @@ impl Model {
             return Err("Wait for the daemon to reconnect.");
         }
         let s = self.selected_session().ok_or("Select a session first.")?;
-        let b = self.bridge_index().ok_or("Select a live bridge first.")?;
+        let b = self.bridge_index().map(|i| &self.bridges[i]);
         if self.updating(s, now) {
             return Err("Wait for consistent session and bridge data.");
         }
-        Target::observe(intent, s, &self.bridges[b], self.epoch)
+        Target::observe(intent, s, b, self.selected_port(), self.epoch)
     }
 
     pub fn propose(&mut self, intent: Intent, now: Instant) {
@@ -175,21 +204,27 @@ impl Model {
         &mut self,
         s: &Info,
         bridges: &[BridgeInfo],
+        port: Option<&SerialStatus>,
         epoch: u64,
         now: Instant,
     ) -> Option<Action> {
         self.validate(now);
         let p = self.pending.as_ref().filter(|p| p.check_id.is_some())?;
-        let fresh = bridges
-            .iter()
-            .find(|b| b.bridge_id == p.target.bridge_id)
-            .and_then(|b| Target::observe(p.intent, s, b, epoch).ok());
-        if fresh.as_ref() != Some(&p.target) || inconsistent(s, bridges, Duration::ZERO) {
+        let bridge = p
+            .target
+            .bridge
+            .as_ref()
+            .and_then(|target| bridges.iter().find(|b| b.bridge_id == target.id));
+        let fresh = Target::observe(p.intent, s, bridge, port, epoch);
+        if fresh.as_ref() != Ok(&p.target)
+            || inconsistent(s, bridges, Duration::ZERO)
+            || port.is_some_and(|port| port::inconsistent(s, port, bridges, Duration::ZERO))
+        {
             self.cancel("Target or access changed. No change sent.");
             return None;
         }
         let p = self.pending.take()?;
-        Some(Action::Confirmed(p.intent, p.target, p.deadline))
+        Some(Action::Confirmed(p.intent, Box::new(p.target), p.deadline))
     }
 
     pub fn offline(&mut self) {
@@ -203,7 +238,7 @@ impl Model {
     pub fn begin(&mut self, action: Action) {
         self.outcome = None;
         self.busy = Some(action);
-        self.notice = Some("Waiting for the daemon to confirm access.");
+        self.notice = Some("Waiting for daemon confirmation.");
     }
 
     pub fn completed(&mut self, outcome: Outcome) {
@@ -211,9 +246,9 @@ impl Model {
         self.notice = Some(match outcome {
             Outcome::Unknown => "Outcome unknown. Checking state without retrying.",
             Outcome::NotSent => "Request not sent. Check the connection and deadline.",
-            Outcome::Rejected => "Request rejected. Refreshing access.",
+            Outcome::Rejected => "Request rejected. Refreshing state.",
             Outcome::UnresolvedWrite => "Inspect the device. A dispatched write may still finish.",
-            Outcome::Accepted => "Checking the resulting access.",
+            Outcome::Accepted => "Checking the resulting state.",
         });
     }
 
@@ -225,9 +260,9 @@ impl Model {
             return;
         };
         self.notice = Some(match outcome {
-            Outcome::Unknown => "Reply lost. Check current access and input. No automatic retry.",
+            Outcome::Unknown => "Reply lost. Check current state. No automatic retry.",
             Outcome::NotSent => "Request not sent. Check the connection and deadline.",
-            Outcome::Rejected => "Daemon rejected the request. Check current access.",
+            Outcome::Rejected => "Daemon rejected the request. Check current state.",
             Outcome::UnresolvedWrite => {
                 "Inspect the device for partial input. A write may still finish."
             }
@@ -237,7 +272,7 @@ impl Model {
 
     fn observed_result(&mut self, action: Action) -> &'static str {
         let Some(s) = self.selected_session() else {
-            return "Session disappeared. Check current access.";
+            return "Session disappeared. Check current state.";
         };
         if self.updating(s, self.observed) {
             return "Conflicting observations. Verify the holder and grants.";
@@ -246,6 +281,8 @@ impl Model {
             Action::Take(id) if s.session_id == id => {
                 if s.input.holder.is_some() {
                     "Bridge still holds input. Inspect the device and take again."
+                } else if self.selected_port().is_some_and(|p| p.control.is_some()) {
+                    "A hardware grant is still active. Check port controls."
                 } else if s.writer.as_deref() == Some("human") {
                     "Human control confirmed. Check for partially typed input."
                 } else {
@@ -253,12 +290,15 @@ impl Model {
                 }
             }
             Action::Confirmed(intent, target, _) if s.session_id == target.session_id => {
+                if let Intent::Port(op) = intent {
+                    return self.port_result(op, target.bridge.as_ref().map(|b| b.id.as_str()));
+                }
                 let Some(b) = self
                     .bridges
                     .iter()
-                    .find(|b| b.bridge_id == target.bridge_id)
+                    .find(|b| target.bridge.as_ref().is_some_and(|t| t.id == b.bridge_id))
                 else {
-                    return "Bridge disconnected. Check current access.";
+                    return "Bridge disconnected. Check current state.";
                 };
                 match (intent, grant(b, s)) {
                     (Intent::Share, Some(g)) if !g.history && !g.screen => {
@@ -275,7 +315,7 @@ impl Model {
                     _ => "Access changed again. Check the current holder and grants.",
                 }
             }
-            _ => "Session changed. Check current access.",
+            _ => "Session changed. Check current state.",
         }
     }
 }

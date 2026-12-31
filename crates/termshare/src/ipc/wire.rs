@@ -373,6 +373,8 @@ pub struct SerialStatus {
     pub pid: u32,
     pub session_state: String,
     pub managed_serial: bool,
+    #[serde(default)]
+    pub controller_attached: bool,
     pub target: String,
     pub settings: termshare_serial_protocol::Settings,
     pub identity: Option<termshare_serial_protocol::Identity>,

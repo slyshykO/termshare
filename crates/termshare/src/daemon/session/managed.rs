@@ -111,6 +111,7 @@ impl Handle {
             pid: self.pid,
             session_state: self.describe(data).state,
             managed_serial: true,
+            controller_attached: data.controller.is_some(),
             target: link.target.clone(),
             settings: link.settings,
             identity: port.identity.clone(),

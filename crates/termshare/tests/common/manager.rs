@@ -80,6 +80,9 @@ fn snapshot(io: &mut UnixStream, check: bool, leased: bool) -> Result<()> {
         reply(io, &req, json!([info]))?;
     }
     let req = request(io)?;
+    ensure!(req["op"] == "ping", "{req}");
+    reply(io, &req, json!({"protocol":1}))?;
+    let req = request(io)?;
     ensure!(req["op"] == "agents", "{req}");
     reply(
         io,
@@ -117,6 +120,9 @@ pub fn lost_reply_and_slow_refresh() -> Result<()> {
     let mut io = accept(&listener)?;
     snapshot(&mut io, false, false)?;
     panel.wait("Observe")?;
+    panel.wait("unsupported")?;
+    panel.input.write_all(b"p")?;
+    panel.wait("Port controls unsupported")?;
     panel.input.write_all(b"g")?;
     panel.wait_confirmation("Give input for 60s")?;
     panel.input.write_all(b"yy")?;

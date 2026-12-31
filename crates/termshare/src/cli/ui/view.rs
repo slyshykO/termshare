@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, HighlightSpacing, Paragraph, Row, Table, TableState},
 };
 
+mod port;
 use super::super::lease_countdown;
 use super::access::{Intent, Pending};
 use super::model::{Connection, Model, Scope, grant};
@@ -74,6 +75,11 @@ fn table(
 fn sessions(model: &Model, compact: bool, now: Instant) -> Table<'static> {
     let mut header = vec!["Alias", "Type", "State", "Writer", "Left"];
     let mut widths = vec![Fill(1), Length(6), Length(8), Length(10), Length(7)];
+    let show_port = model.sessions.iter().any(|s| s.serial);
+    if show_port {
+        header.push("Port");
+        widths.push(Length(12));
+    }
     if !compact {
         header.push("Viewers");
         widths.push(Length(7));
@@ -96,6 +102,16 @@ fn sessions(model: &Model, compact: bool, now: Instant) -> Table<'static> {
                 s.writer.as_deref().map_or_else(|| "none".into(), short),
                 left,
             ];
+            if show_port {
+                cells.push(
+                    match model.ports.get(&s.session_id) {
+                        Some(p) => port::state(p.state),
+                        None if s.serial => "unsupported",
+                        None => "-",
+                    }
+                    .into(),
+                );
+            }
             if !compact {
                 cells.push(s.viewers.to_string());
             }
@@ -107,6 +123,7 @@ fn sessions(model: &Model, compact: bool, now: Instant) -> Table<'static> {
 
 fn bridges(model: &Model, updating: bool, now: Instant) -> Table<'static> {
     let session = model.selected_session();
+    let port = model.selected_port();
     let rows = model
         .bridges
         .iter()
@@ -128,7 +145,7 @@ fn bridges(model: &Model, updating: bool, now: Instant) -> Table<'static> {
                 "None"
             };
             let flag = |enabled| if enabled { "yes" } else { "no" };
-            Row::new([
+            let mut cells = vec![
                 clean(&b.label),
                 short(&b.bridge_id),
                 access.into(),
@@ -138,21 +155,41 @@ fn bridges(model: &Model, updating: bool, now: Instant) -> Table<'static> {
                     || "-".into(),
                     |ms| lease_countdown(model.seconds_left(Duration::from_millis(ms), now)),
                 ),
-            ])
+            ];
+            if let Some(port) = port {
+                let hardware = if updating {
+                    "Updating".into()
+                } else if let Some(turn) =
+                    port.control.as_ref().filter(|c| c.bridge_id == b.bridge_id)
+                {
+                    format!(
+                        "{}s",
+                        model.seconds_left(Duration::from_millis(turn.remaining_ms), now)
+                    )
+                } else if grant.is_some() {
+                    "Read-only".into()
+                } else {
+                    "-".into()
+                };
+                cells.push(hardware);
+            }
+            Row::new(cells)
         })
         .collect();
-    table(
-        rows,
-        vec!["Label", "Bridge ID", "Access", "History", "Screen", "Left"],
-        vec![
-            Fill(1),
-            Length(9),
-            Length(9),
-            Length(7),
-            Length(6),
-            Length(7),
-        ],
-    )
+    let mut header = vec!["Label", "Bridge ID", "Access", "History", "Screen", "Left"];
+    let mut widths = vec![
+        Fill(1),
+        Length(9),
+        Length(9),
+        Length(7),
+        Length(6),
+        Length(7),
+    ];
+    if port.is_some() {
+        header.push("Hardware");
+        widths.push(Length(9));
+    }
+    table(rows, header, widths)
 }
 
 fn status(model: &Model, updating: bool) -> Span<'static> {
@@ -202,7 +239,7 @@ fn details(model: &Model, updating: bool) -> Paragraph<'static> {
 }
 
 fn help(frame: &mut Frame, pinned: bool) {
-    let area = frame.area().centered(Length(68), Length(17));
+    let area = frame.area().centered(Length(68), Length(18));
     let lines = vec![
         Line::raw(""),
         if pinned {
@@ -220,8 +257,9 @@ fn help(frame: &mut Frame, pinned: bool) {
             "  g               Give input at a clean prompt"
         }
         .into(),
-        "  t               Take input now, keeping observation".into(),
-        "  r               Revoke observation and input".into(),
+        "  t               Take input now and reclaim hardware control".into(),
+        "  r               Revoke all access for this bridge".into(),
+        "  p               Manage a serial port and hardware grants".into(),
         "  y / n           Confirm or cancel within 10 seconds".into(),
         "  ? / Esc         Dismiss help".into(),
         "  q               Close the manager".into(),
@@ -286,10 +324,12 @@ fn confirmation(frame: &mut Frame, pending: &Pending, now: Instant) {
         ),
         Intent::Revoke => (
             "Revoke access".to_owned(),
-            "Only this bridge loses observation and keyboard access.",
+            "This bridge loses read, keyboard and hardware access.",
             "Revoking cannot undo input already sent to the device.",
         ),
+        Intent::Port(action) => return port::confirm(frame, pending, action, now),
     };
+    let bridge = target.bridge.as_ref().expect("verified bridge");
     let left = pending
         .deadline
         .saturating_duration_since(now)
@@ -305,8 +345,8 @@ fn confirmation(frame: &mut Frame, pending: &Pending, now: Instant) {
         Line::raw(""),
         Line::from(vec!["  Session  ".bold(), clean(&target.alias).into()]),
         Line::from(format!("           {}", clean(&target.session_id))),
-        Line::from(vec!["  Bridge   ".bold(), clean(&target.label).into()]),
-        Line::from(format!("           {}", clean(&target.bridge_id))),
+        Line::from(vec!["  Bridge   ".bold(), clean(&bridge.label).into()]),
+        Line::from(format!("           {}", clean(&bridge.id))),
         Line::raw(""),
         Line::from(warning).centered(),
         Line::from(consequence).centered().yellow(),
@@ -412,21 +452,18 @@ pub fn render(frame: &mut Frame, model: &Model, view: &mut ViewState, now: Insta
     frame.render_widget(details(model, updating), info);
     frame.render_widget(
         Line::from(vec![
-            if pinned {
-                " ←→  "
-            } else {
-                " ↑↓ ←→  "
-            }
-            .into(),
-            "s share  ".into(),
-            format!("g give [ ] {}  ", preset_label(model.duration())).cyan(),
-            "t take  r revoke  ".into(),
-            "? help  q / Esc close".bold(),
+            if pinned { " ←→  " } else { "↑↓←→ " }.into(),
+            "s share ".into(),
+            format!("g give [ ] {} ", preset_label(model.duration())).cyan(),
+            "t take r revoke ".into(),
+            "p port ? help q / Esc close".bold(),
         ]),
         footer,
     );
     if let Some(p) = &model.pending {
         confirmation(frame, p, now);
+    } else if model.port_dialog {
+        port::dialog(frame, model, now);
     } else if model.help {
         help(frame, pinned);
     }

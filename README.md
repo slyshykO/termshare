@@ -86,7 +86,13 @@ Enter sends CR. Use `--enter lf` or `--enter crlf` to translate each incoming CR
 Use `--echo` if the device doesn't echo input. See `termshare-serial --help` for all line settings.
 
 To keep the port open across detach and reattach, close the standalone console first.
-With the daemon running, start the monitor as a serial child.
+To release the port for another program while keeping your session, use
+[managed serial mode](docs/usage.md#release-a-port-without-ending-the-session)
+(unreleased). Start with `termshare serial start --name uart --port /dev/ttyACM0`.
+Press **Ctrl+]** then **m**, or run `termshare ui` separately. Press `p`
+for port status, close, reopen and hardware permissions.
+
+For a PTY session with the standalone monitor, start it as a serial child.
 
 ```sh
 termshare run --name uart --serial -- termshare-serial --port /dev/ttyACM0

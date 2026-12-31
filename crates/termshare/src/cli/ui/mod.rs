@@ -2,6 +2,7 @@
 mod access;
 mod model;
 mod owner;
+mod port;
 mod view;
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ use super::console::{self, Console};
 use crate::ipc::wire::InputStatus;
 use access::{Action, Intent, Outcome};
 use model::{Model, Scope};
+use port::PortAction;
 use view::{Focus, ViewState};
 
 // The attachment owns its stream and validates the takeover reply.
@@ -126,7 +128,7 @@ async fn show(
                                 model.cancel("Terminal too small. No change sent.");
                             } else if let [session] = snapshot.sessions.as_slice() {
                                 let action = model.verified(
-                                    session, &snapshot.bridges, reader.epoch(), Instant::now()
+                                    session, &snapshot.bridges, snapshot.ports.get(&session.session_id), reader.epoch(), Instant::now()
                                 );
                                 if let Some(action) = action {
                                     writes.push(owner::submit(reader.take_client(), action.clone(), None));
@@ -140,6 +142,7 @@ async fn show(
                     }
                     Some(snapshot) => {
                         model.epoch = reader.epoch();
+                        model.ports = snapshot.ports;
                         model.refresh(snapshot.sessions, snapshot.bridges, snapshot.observed);
                         if model.return_to_session {
                             return Ok(());
@@ -224,11 +227,39 @@ fn update(
     }
     match key.code {
         Char('q') => return Effect::Close,
-        Esc if view.small || !model.help => return Effect::Close,
+        Esc if view.small || (!model.help && !model.port_dialog) => return Effect::Close,
+        Esc | Char('p') if model.port_dialog => model.port_dialog = false,
         _ if view.small => return Effect::Ignore,
+        _ if model.port_dialog => {
+            if model.busy.is_some() {
+                return Effect::Ignore;
+            }
+            match key.code {
+                Char('o') => model.propose(Intent::Port(PortAction::Open), now),
+                Char('c') => model.propose(Intent::Port(PortAction::Close), now),
+                Char('g') => {
+                    model.propose(Intent::Port(PortAction::Grant(model.port_seconds())), now)
+                }
+                Char('r') => model.propose(Intent::Port(PortAction::Revoke), now),
+                Left | Right => {
+                    model.notice = None;
+                    model.step_bridge(key.code == Right);
+                }
+                Char('[' | ']') => model.cycle_duration(key.code == Char(']')),
+                _ => return Effect::Ignore,
+            }
+        }
         Esc | Char('?') => model.help = !model.help,
         _ if model.help => return Effect::Ignore,
         _ if model.busy.is_some() => return Effect::Ignore,
+        Char('p') => {
+            if model.selected_port().is_some() {
+                model.port_dialog = true;
+                model.notice = None;
+            } else {
+                model.notice = Some("Port controls unsupported for this session or daemon.");
+            }
+        }
         Char('s') => model.propose(Intent::Share, now),
         Char('g') => model.propose(Intent::Give(model.duration()), now),
         Char('r') => model.propose(Intent::Revoke, now),

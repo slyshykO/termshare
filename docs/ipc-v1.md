@@ -25,10 +25,12 @@ these requests. A generic session with `serial:true` has no port controls.
 | `serial_grant`, `serial_revoke` | Supply the full `session_id`, `expected_revision` and `bridge_id`. Grant also requires `ttl_ms` from 1000 through 300000, a previously opened device, a live observation grant and an attached controller. |
 
 A successful operation returns `session_id`, `name`, `pid`, `session_state`,
-`managed_serial`, `target`, `settings`, pinned `identity` when available, port
+`managed_serial`, `controller_attached`, `target`, `settings`, pinned `identity` when available, port
 `state`, `revision`, `stream_start`, `changed`, `uncertain_write`, `last_error`
 and optional `control` with `bridge_id`, `control_id` and `remaining_ms`.
-Revisions and offsets are canonical decimal strings. The port revision advances
+The owner panel checks `controller_attached` separately from the current
+keyboard writer. If an older daemon omits it, the panel disables new hardware
+grants. Revisions and offsets are canonical decimal strings. The port revision advances
 at reservation and completion, including failed open attempts. Hardware grants
 have their own IDs and do not advance the port revision.
 

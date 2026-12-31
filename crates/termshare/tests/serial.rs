@@ -248,6 +248,158 @@ mod linux {
     }
 
     #[test]
+    fn panels_release_and_restore_the_same_controller_without_device_input() -> anyhow::Result<()> {
+        let rt = Runtime::new();
+        let (mut device, target) = pty::pair();
+        let initial = rt.serial(&["start", "--name", "uart", "--port", &target], None);
+        let id = initial["session_id"].as_str().unwrap();
+        let status = || rt.serial(&["status", id], None);
+        let mut controller = client::Client::open(rt.root.path(), &["attach", id])?;
+        controller.wait("CONTROL")?;
+        device.write_all(b"before")?;
+        controller.wait("before")?;
+        let mut panel = client::Client::open(rt.root.path(), &["ui"])?;
+        panel.wait(id)?;
+        panel.input.write_all(b"pc")?;
+        panel.wait("DTR/RTS")?;
+        panel.wait(&target)?;
+        panel.input.write_all(b"n")?;
+        panel.wait("Serial port")?;
+        panel.input.write_all(b"pq")?;
+        panel.finish(true)?;
+        assert_eq!(status()["revision"], initial["revision"]);
+
+        controller.input.write_all(b"\x1dm")?;
+        controller.wait(id)?;
+        controller.input.write_all(b"p\x1b[C]c")?;
+        controller.wait("Release the port")?;
+        controller.input.write_all(b"n")?;
+        controller.wait("Serial port")?;
+        controller.input.write_all(b"q")?;
+        controller.wait("before")?;
+        controller.wait("CONTROL")?;
+        assert_eq!(status()["revision"], initial["revision"]);
+        assert_eq!(rt.ok(&["log", id]), "before");
+        // Check the master before a close could discard any stray menu bytes.
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut pending = [PollFd::new(&device, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        assert_eq!(
+            poll(&mut pending, Some(&timeout))?,
+            0,
+            "menu sent device input"
+        );
+
+        controller.input.write_all(b"\x1dm")?;
+        controller.wait(id)?;
+        controller.input.write_all(b"pc")?;
+        controller.wait_confirmation("Close port")?;
+        controller.input.write_all(b"yy")?;
+        controller.wait("Port released")?;
+        let closed = status();
+        assert_eq!(closed["state"], "closed");
+        assert_eq!(closed["controller_attached"], true);
+        assert_eq!(closed["session_state"], "running");
+        assert_eq!(closed["pid"], initial["pid"]);
+        controller.input.write_all(b"q")?;
+        controller.wait("CONTROL")?;
+
+        // The first bytes reaching the board come from the independent tool.
+        let mut other = exclusive(&rt, &target);
+        other.0.stdin.as_mut().unwrap().write_all(b"tool\x18")?;
+        pty::expect(&mut device, b"tool");
+        assert!(other.0.wait()?.success());
+
+        let mut panel = client::Client::open(rt.root.path(), &["ui"])?;
+        panel.wait("closed")?;
+        panel.input.write_all(b"po")?;
+        panel.wait_confirmation("Open port")?;
+        panel.input.write_all(b"y")?;
+        panel.wait("Port opened")?;
+        panel.input.write_all(b"q")?;
+        panel.finish(true)?;
+        let opened = status();
+        assert_eq!(opened["state"], "open");
+        assert_eq!(opened["revision"], "6");
+        assert_eq!(opened["session_id"], id);
+        assert_eq!(opened["pid"], initial["pid"]);
+        assert_eq!(opened["controller_attached"], true);
+        device.write_all(b"new-boot")?;
+        controller.wait("new-boot")?;
+        controller.input.write_all(b"Z")?;
+        pty::expect(&mut device, b"Z");
+        assert_eq!(rt.ok(&["log", id]), "beforenew-boot");
+        controller.input.write_all(b"\x1dd")?;
+        controller.finish(true)?;
+        rt.ok(&["stop", id]);
+        let _released = exclusive(&rt, &target);
+        Ok(())
+    }
+
+    #[test]
+    fn panel_hardware_grant_and_revoke_preserve_keyboard_and_observation() -> anyhow::Result<()> {
+        let rt = Runtime::new();
+        let (mut device, target) = pty::pair();
+        let _bridge = Process(
+            rt.cli()
+                .args(["mcp", "--label", "board"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        let agents = || serde_json::from_str::<Value>(&rt.ok(&["agents", "--json"])).unwrap();
+        wait_for(|| agents()[0]["bridge_id"].is_string());
+        let snapshot = agents();
+        let bridge = snapshot[0]["bridge_id"].as_str().unwrap();
+        rt.serial(&["start", "--name", "uart", "--port", &target], None);
+        let mut controller = client::Client::open(rt.root.path(), &["attach", "uart"])?;
+        controller.wait("CONTROL")?;
+        rt.ok(&["share", "uart", bridge]);
+        let mut panel = client::Client::open(rt.root.path(), &["ui"])?;
+        panel.wait(bridge)?;
+        panel.input.write_all(b"p")?;
+        panel.wait("Read-only")?;
+        panel.input.write_all(b"[g")?;
+        panel.wait_confirmation("Grant hardware control for 30s")?;
+        panel.wait(bridge)?;
+        panel.input.write_all(b"y")?;
+        panel.wait("Hardware grant confirmed")?;
+        let granted = rt.serial(&["status", "uart"], None);
+        assert_eq!(granted["control"]["bridge_id"], bridge);
+        assert!(granted["control"]["remaining_ms"].as_u64().unwrap() <= 30_000);
+        assert!(agents()[0]["grants"][0]["remaining_ms"].is_null());
+        rt.ok(&["give", "uart", bridge, "--for", "60s"]);
+        controller.wait("AGENT")?;
+        controller.input.write_all(b"\x1dm")?;
+        controller.wait(bridge)?;
+        controller.input.write_all(b"pr")?;
+        controller.wait_confirmation("Revoke hardware control")?;
+        controller.input.write_all(b"y")?;
+        controller.wait("Hardware grant revoked")?;
+        panel.wait("Read-only")?;
+        let revoked = rt.serial(&["status", "uart"], None);
+        assert!(revoked["control"].is_null());
+        assert_eq!(revoked["revision"], granted["revision"]);
+        assert!(agents()[0]["grants"][0]["remaining_ms"].is_number());
+        panel.input.write_all(b"q")?;
+        panel.finish(true)?;
+        panel.assert_absent(granted["control"]["control_id"].as_str().unwrap())?;
+        controller.input.write_all(b"q")?;
+        controller.wait("AGENT")?;
+        controller.input.write_all(b"\x1dt")?;
+        controller.wait("CONTROL")?;
+        controller.input.write_all(b"K")?;
+        pty::expect(&mut device, b"K");
+        controller.input.write_all(b"\x1dd")?;
+        controller.finish(true)?;
+        Ok(())
+    }
+
+    #[test]
     fn failed_initial_open_returns_a_recoverable_id() {
         let rt = Runtime::new();
         let (_device, target) = pty::pair();

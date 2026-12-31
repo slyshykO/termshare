@@ -438,14 +438,14 @@ fn confirmation_requires_one_fresh_plain_press_after_drawing() {
     assert!(f.model.pending.as_ref().unwrap().check_id.is_some());
     let action = f
         .model
-        .verified(&session(1), &[bridge(2), bridge(1)], 0, f.now)
+        .verified(&session(1), &[bridge(2), bridge(1)], None, 0, f.now)
         .unwrap();
     assert!(
-        matches!(action, Action::Confirmed(Intent::Share, ref t, _) if t.bridge_id == bridge(2).bridge_id)
+        matches!(action, Action::Confirmed(Intent::Share, ref t, _) if t.bridge.as_ref().unwrap().id == bridge(2).bridge_id)
     );
     assert!(
         f.model
-            .verified(&session(1), &[bridge(2)], 0, f.now)
+            .verified(&session(1), &[bridge(2)], None, 0, f.now)
             .is_none()
     );
     f.model.begin(action);
@@ -485,7 +485,7 @@ fn a_new_bridge_or_changed_access_invalidates_the_displayed_decision() {
             7 => s.input.in_flight = true,
             _ => s.input.uncertain = true,
         }
-        assert!(f.model.verified(&s, &[b], epoch, f.now).is_none());
+        assert!(f.model.verified(&s, &[b], None, epoch, f.now).is_none());
         assert!(f.model.pending.is_none());
     }
 }
@@ -520,7 +520,7 @@ fn cancellation_timeout_disconnect_and_shrink_also_stop_a_pending_check() {
             }
         }
         let (s, b) = observing();
-        assert!(f.model.verified(&s, &[b], 0, f.now).is_none());
+        assert!(f.model.verified(&s, &[b], None, 0, f.now).is_none());
         assert!(f.model.pending.is_none());
         assert_eq!(f.press(Char('y')), Effect::Ignore);
     }
@@ -559,7 +559,7 @@ fn handoff_requires_a_controller_a_grant_and_an_idle_running_session() {
     f.now += Duration::from_millis(1);
     f.press(Char('y'));
     let (s, _) = observing();
-    assert!(f.model.verified(&s, &[], 0, f.now).is_none());
+    assert!(f.model.verified(&s, &[], None, 0, f.now).is_none());
 }
 
 #[test]
@@ -595,7 +595,7 @@ fn only_a_confirmed_observed_handoff_closes_the_pinned_manager() {
         };
         f.press(Char('y'));
         let (s, b) = observing();
-        let action = f.model.verified(&s, &[b], 0, f.now).unwrap();
+        let action = f.model.verified(&s, &[b], None, 0, f.now).unwrap();
         f.model.begin(action);
         f.model.completed(outcome);
         assert!(!f.model.return_to_session);
@@ -603,4 +603,196 @@ fn only_a_confirmed_observed_handoff_closes_the_pinned_manager() {
         f.refresh(vec![s], vec![b]);
         assert_eq!(f.model.return_to_session, close);
     }
+}
+
+fn port_status(state: termshare_serial_protocol::State) -> crate::ipc::wire::SerialStatus {
+    let s = session(1);
+    let target = "/dev/ttyUSB0".to_owned();
+    crate::ipc::wire::SerialStatus {
+        session_id: s.session_id,
+        pid: s.pid,
+        name: s.name,
+        session_state: s.state,
+        managed_serial: true,
+        controller_attached: true,
+        identity: Some(termshare_serial_protocol::Identity {
+            endpoint: target.clone(),
+            usb: None,
+        }),
+        target,
+        settings: Default::default(),
+        state,
+        revision: 42,
+        stream_start: "0".into(),
+        changed: false,
+        uncertain_write: false,
+        last_error: None,
+        control: None,
+    }
+}
+
+impl Fixture {
+    fn port(&mut self, p: crate::ipc::wire::SerialStatus) {
+        self.model.ports.insert(p.session_id.clone(), p);
+    }
+}
+
+#[test]
+fn port_dialog_requires_confirmed_managed_state_and_a_fresh_revision() {
+    use termshare_serial_protocol::State::*;
+    let mut f = Fixture::new(Scope::All);
+    f.refresh(vec![session(1)], vec![]);
+    f.press(Char('p'));
+    assert!(f.draw(72, 18).contains("unsupported"));
+    assert!(!f.model.port_dialog);
+    f.port(port_status(Closed));
+    let screen = f.draw(72, 18);
+    let selected = row(&screen, "board-1");
+    assert!(selected.contains("running") && selected.contains("closed"));
+    f.press(Char('p'));
+    f.press(Char('c'));
+    assert!(f.model.pending.is_none());
+    f.press(Char('o'));
+    for (w, h) in [(120, 36), (96, 24), (80, 24), (72, 18)] {
+        let screen = f.draw(w, h);
+        for text in [
+            "Open port",
+            &session(1).session_id,
+            "115200 baud",
+            "/dev/ttyUSB0",
+            "revision 42",
+            "reset the board",
+            "y confirm",
+        ] {
+            assert!(screen.contains(text), "{screen}");
+        }
+    }
+    f.press(Char('y'));
+    assert!(f.model.pending.as_ref().unwrap().check_id.is_none());
+    f.now += Duration::from_millis(1);
+    f.press(Char('y'));
+    let mut changed = port_status(Closed);
+    changed.revision += 2;
+    assert!(
+        f.model
+            .verified(&session(1), &[], Some(&changed), 0, f.now)
+            .is_none()
+    );
+    assert!(f.model.pending.is_none());
+    f.press(Char('o'));
+    f.draw(72, 18);
+    f.event(Event::Resize(60, 15));
+    assert!(f.model.pending.is_none());
+    f.draw(72, 18);
+    f.press(Char('o'));
+    f.model.offline();
+    f.press(Char('o'));
+    let stale = f.draw(72, 18);
+    assert!(stale.contains("STALE") && !stale.contains("Open port"));
+    assert!(f.model.pending.is_none());
+}
+
+#[test]
+fn port_changes_require_complete_targets_and_idle_input() {
+    use termshare_serial_protocol::State::*;
+    let mut f = Fixture::new(Scope::All);
+    f.refresh(vec![session(1)], vec![]);
+    f.port(port_status(Open));
+    f.press(Char('p'));
+    for state in [Opening, Closing, Unknown] {
+        f.port(port_status(state));
+        f.press(Char('c'));
+        f.press(Char('o'));
+        assert!(f.model.pending.is_none());
+    }
+    for case in 0..4 {
+        let mut port = port_status(Open);
+        let mut s = session(1);
+        match case {
+            0 => s.input.in_flight = true,
+            1 => {
+                s.input.uncertain = true;
+                port.uncertain_write = true;
+            }
+            2 => port.target = "x".repeat(223),
+            _ => port.managed_serial = false,
+        }
+        f.port(port);
+        f.refresh(vec![s], vec![]);
+        f.press(Char('c'));
+        assert!(f.model.pending.is_none());
+    }
+    let mut port = port_status(Disconnected);
+    port.target = format!("{}\x1b[2J\nEND", "a".repeat(180));
+    f.port(port);
+    f.refresh(vec![session(1)], vec![]);
+    f.press(Char('o'));
+    let screen = f.draw(72, 18);
+    assert!(
+        !screen.contains('\x1b') && screen.contains("END") && screen.contains("y confirm"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn hardware_permission_is_independent_and_replacement_or_expiry_invalidates_revoke() {
+    use termshare_serial_protocol::State::Closed;
+    let mut f = Fixture::new(Scope::All);
+    let (s, b) = observing();
+    f.refresh(vec![s], vec![b, bridge(2)]);
+    let mut port = port_status(Closed);
+    port.controller_attached = false;
+    f.port(port);
+    f.press(Char('g'));
+    assert!(f.model.pending.is_none());
+    f.press(Char('p'));
+    f.press(Char('g'));
+    assert!(f.model.pending.is_none());
+    f.port(port_status(Closed));
+    for seconds in [120, 300, 15, 30, 60] {
+        f.press(Char(']'));
+        assert_eq!(f.model.port_seconds(), seconds);
+        assert_eq!(f.model.duration(), 60);
+    }
+    f.press(Char('g'));
+    let popup = f.draw(72, 18);
+    assert!(
+        popup.contains("Grant hardware control for 60s") && popup.contains(&bridge(1).bridge_id)
+    );
+    f.press(Right);
+    f.press(Char('g'));
+    assert!(f.model.pending.is_none());
+    f.press(Left);
+    let holder = |id: &str| {
+        let mut p = port_status(Closed);
+        p.control = Some(crate::ipc::wire::SerialGrant {
+            bridge_id: bridge(1).bridge_id,
+            control_id: id.into(),
+            remaining_ms: 1500,
+        });
+        p
+    };
+    f.port(holder("secret-id"));
+    assert_eq!(
+        f.model.next_countdown(f.now),
+        Some(f.now + Duration::from_millis(500))
+    );
+    let screen = f.draw(72, 18);
+    assert!(screen.contains("2s left") && !screen.contains("secret-id"));
+    f.press(Char('r'));
+    f.draw(72, 18);
+    f.now += Duration::from_millis(10);
+    f.press(Char('y'));
+    let (s, b) = observing();
+    assert!(
+        f.model
+            .verified(&s, &[b], Some(&holder("replacement")), 0, f.now)
+            .is_none()
+    );
+    f.press(Char('r'));
+    f.draw(72, 18);
+    f.now += Duration::from_secs(2);
+    f.press(Char('y'));
+    assert!(f.model.pending.is_none());
+    assert!(f.draw(72, 18).contains("Updating access"));
 }

@@ -1,8 +1,8 @@
 # Termshare session manager with Ratatui
 
-Implementation plan for Codex • Proposed • Target repository [slyshykO/termshare](https://github.com/slyshykO/termshare)
+Implementation plan for Codex • M0–M6 implemented • Target repository [slyshykO/termshare](https://github.com/slyshykO/termshare)
 
-**Starting point** — [v0.4.3, commit b47088d](https://github.com/slyshykO/termshare/tree/b47088d86e6eb149a9d886e8741e850a97277580). This is a feature plan. The checkboxes represent work still to do.
+**Starting point** — [v0.4.3, commit b47088d](https://github.com/slyshykO/termshare/tree/b47088d86e6eb149a9d886e8741e850a97277580). The checkboxes track implementation. MCP serial commands remain in the companion plan.
 
 ## 1. User experience and scope
 
@@ -92,9 +92,9 @@ Use `Frame::area()` and `render_stateful_widget`. Each draw derives the selected
 | `s` | Ask to share future output with an unshared bridge. |
 | `[` / `]` | Cycle through 15s, 30s, 60s, 2m, 5m, 10m, 15m, 30m, 1h, 2h and 3h. Default to 60s. |
 | `g` | Ask to give the selected observing bridge a timed turn at a clean prompt. |
-| `t` | Cancel any pending dialog and reclaim input for the selection immediately. Preserve observation rights. |
-| `r` | Ask to revoke both read and input access for the selected bridge. |
-| `p` | From M6, open port controls for a managed serial session. No immediate hardware action. |
+| `t` | Cancel any pending dialog and reclaim keyboard and hardware control immediately. Preserve observation rights. |
+| `r` | Ask to revoke read, keyboard and hardware access for the selected bridge. |
+| `p` | Open port controls for a managed session. Inside, use `c` to close, `o` to open, `g` to grant hardware control and `r` to revoke hardware control alone. |
 | `y` / `n` | Confirm or cancel the displayed action. Enter never confirms. |
 | `?` / Escape | Show help or dismiss the topmost dialog. Escape on the main screen closes the manager. |
 | `q` | Close only the manager. Never stop a child or the daemon. |
@@ -271,12 +271,16 @@ The local Linux checks included the two-panel shell smoke test in `tests/mcp/man
 
 **Prerequisites.** Complete M0–M5 here and S0–S3 in [Managed serial ports](managed-serial.md). Coordinate M6 with S4 as one integration change.
 
-- [ ] Detect `serial_control_v1` and `managed_serial`. Render the port state separately from the session state. A running helper with a closed port is a valid and useful combination.
-- [ ] Add a Ratatui `p` dialog for the selected managed session. Offer explicit **Close port** or **Open port** according to confirmed state. Require a fresh confirmation with full session ID, device and baud, warn about board resets, and bind it to the observed revision. Disable transitions when busy or uncertain.
-- [ ] Show who can operate the port and for how long. Add dedicated grant and revoke controls for hardware operations. Keep keyboard delegation independent. Show read-only access for observers and unsupported status for generic PTY serial clients.
-- [ ] Verify the same controller can watch the board, release the port, return from a programming tool, reopen it and see new output. Validate that menu keys never reach the board. Do not inject status text into the transcript.
+- [x] Detect `serial_control_v1` and `managed_serial`. Render the port state separately from the session state. A running helper with a closed port is a valid and useful combination.
+- [x] Add a Ratatui `p` dialog for the selected managed session. Offer explicit **Close port** or **Open port** according to confirmed state. Require a fresh confirmation with full session ID, device and baud, warn about board resets, and bind it to the observed revision. Disable transitions when busy or uncertain.
+- [x] Show who can operate the port and for how long. Add dedicated grant and revoke controls for hardware operations. Keep keyboard delegation independent. Show read-only access for observers and unsupported status for generic PTY serial clients.
+- [x] Verify the same controller can watch the board, release the port, return from a programming tool, reopen it and see new output. Validate that menu keys never reach the board. Do not inject status text into the transcript.
 
 **Exit criterion.** CLI, panel and MCP report the same confirmed state. Closing the dialog never changes the hardware. A serial transition never detaches the controller or stops the helper.
+
+**M6 verification.** The owner CLI and both panel modes agreed in the [virtual serial tests](../../crates/termshare/tests/serial.rs). A private Linux PTY stood in for the board. The tests checked cancellation, independent port reuse, fresh output on the same controller and separate keyboard and hardware grants. [Manager tests](../../crates/termshare/src/cli/ui/tests.rs) cover the 72×18 layout, stale revisions, pending writes, grant replacement and expiry. MCP port status and the three-way comparison await [S5](managed-serial.md#s5--expose-mcp-and-test-retry-behavior).
+
+The Linux x64 release build of `termshare` grew from 6,000,904 bytes at S3 to 6,052,960 bytes at S4 (+52,056 bytes, 0.87%) using the same stable toolchain and `cargo build --release --locked -p termshare`. No new dependencies. Linux workspace tests, formatting, Clippy, release checks and the archive checksum passed. Windows x64 GNU and macOS ARM64 passed compile checks only. Native tests on those systems, physical ports and DTR/RTS behavior remain unverified.
 
 ## 9. Verification checklist
 

@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — S0–S3 complete. S4–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0–S4 complete. S5 and S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -16,7 +16,7 @@ termshare serial start --name uart --port COM5 --baud 115200 --detached
 termshare attach uart
 ```
 
-Use the following commands from a second terminal. The `p` dialog is planned for S4. On Linux prefer an identified adapter such as a stable `/dev/serial/by-id/…` path. On macOS use the chosen `/dev/cu.…` device.
+Press **Ctrl+]** then **m** and `p` for port controls, or use the following commands from a second terminal. On Linux prefer an identified adapter such as a stable `/dev/serial/by-id/…` path. On macOS use the chosen `/dev/cu.…` device.
 
 ```sh
 termshare serial status uart --json
@@ -287,8 +287,12 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 
 ### S4 — Integrate the Ratatui manager
 
-- [ ] Complete [manager M6](ratatui-manager.md). Show session and hardware states separately, a targeted port dialog and distinct serial-control permissions. Disable unsafe actions when stale or unconfirmed.
-- [ ] Cover both `termshare ui` and the attached menu. Confirm that menu entry, cancellation, navigation and return send no bytes and never change the port by themselves.
+- [x] Complete [manager M6](ratatui-manager.md). Show session and hardware states separately, a targeted port dialog and distinct serial-control permissions. Disable unsafe actions when stale or unconfirmed.
+- [x] Cover both `termshare ui` and the attached menu. Confirm that menu entry, cancellation, navigation and return send no bytes and never change the port by themselves.
+
+**S4 handoff.** The [manager](../../crates/termshare/src/cli/ui/) checks owner capabilities and reads serial status by UUID. In `p`, use `c` or `o` for port changes and `g` or `r` for hardware grants. Each confirmation includes the device, baud and revision. The panel rechecks the selection, grant ID and port status before sending a single owner request. A target that cannot fit in the dialog requires the serial CLI. See the [usage guide](../usage.md#release-a-port-without-ending-the-session).
+
+**S4 verification.** The [Linux virtual port tests](../../crates/termshare/tests/serial.rs) exercised both panels. The controller stayed attached while an independent monitor acquired the released port. Reopening preserved the UUID and PID, delivered new output and left the transcript free of panel text. Hardware-only revoke preserved keyboard and observation access. See [M6](ratatui-manager.md#m6--connect-the-managed-serial-backend) for scope and platform limits. S5 must verify MCP status against these same owner observations.
 
 ### S5 — Expose MCP and test retry behavior
 
