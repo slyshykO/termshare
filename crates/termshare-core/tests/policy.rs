@@ -225,3 +225,72 @@ fn detach_is_independent_of_child_lifetime_and_other_bridges() {
     assert_eq!(session.state(), State::Running);
     assert_eq!(session.append("still running"), Ok(()));
 }
+
+#[test]
+fn serial_authority_is_scoped_expiring_and_independent_of_typing() {
+    use termshare_core::lifecycle::Event;
+    let (mut session, grant) = running(64);
+    assert_eq!(session.grant_serial(grant, TTL), Err(Error::ControlDenied));
+    session.set_controller_attached(true);
+    for ms in [999, 300_001] {
+        assert_eq!(
+            session.grant_serial(grant, Duration::from_millis(ms)),
+            Err(Error::InvalidSerialDuration)
+        );
+    }
+    let other = session
+        .share(BridgeId::random(), Default::default())
+        .unwrap();
+    let keyboard = session.give_input(grant, TTL, false).unwrap();
+    let turn = session
+        .grant_serial(grant, Duration::from_secs(300))
+        .unwrap();
+    assert_eq!(session.grant_serial(other, TTL), Err(Error::Busy));
+    assert_eq!(
+        session.revoke_serial(other.bridge()),
+        Err(Error::ControlDenied)
+    );
+    session.revoke_serial(grant.bridge()).unwrap();
+    assert_eq!(session.input_lease(), Some(keyboard));
+    let next = session.grant_serial(grant, Duration::from_secs(1)).unwrap();
+    assert_ne!(turn.id, next.id);
+    assert_eq!(
+        session.authorize_serial(grant, turn.id),
+        Err(Error::ControlDenied)
+    );
+    assert_eq!(
+        session.authorize_serial(other, next.id),
+        Err(Error::ControlDenied)
+    );
+    assert!(session.authorize_serial(grant, next.id).is_ok());
+    session.take_input();
+    session.give_input(other, TTL, false).unwrap();
+    assert_eq!(session.authorize_serial(grant, next.id), Err(Error::Busy));
+    session.take_input();
+    session.advance_to(Duration::from_millis(999)).unwrap();
+    assert_eq!(
+        session.serial_control(),
+        Some((next, Duration::from_millis(1)))
+    );
+    session.advance_to(Duration::from_secs(1)).unwrap();
+    assert!(session.serial_control().is_none());
+    session.grant_serial(grant, TTL).unwrap();
+    session.revoke(other.bridge());
+    assert!(session.serial_control().is_some());
+    let replacement = session.share(grant.bridge(), Default::default()).unwrap();
+    assert!(session.serial_control().is_none());
+    assert_eq!(session.grant_serial(grant, TTL), Err(Error::NotFound));
+    session.grant_serial(replacement, TTL).unwrap();
+    session.set_controller_attached(false);
+    assert!(session.serial_control().is_none());
+    session.set_controller_attached(true);
+    session.grant_serial(replacement, TTL).unwrap();
+    session.revoke(grant.bridge());
+    assert!(session.serial_control().is_none());
+    let new = session
+        .share(BridgeId::random(), Default::default())
+        .unwrap();
+    session.grant_serial(new, TTL).unwrap();
+    session.transition(Event::Stop).unwrap();
+    assert!(session.serial_control().is_none());
+}

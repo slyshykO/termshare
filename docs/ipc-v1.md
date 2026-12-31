@@ -11,6 +11,34 @@ Both endpoint records carry a numeric `protocol` field. An absent field means th
 - Both endpoints support `ping`. Only the owner accepts `create`, `list`, `info`, `log`, `attach`, `take`, `agents`, `share`, `give`, `revoke`, `stop` and `shutdown`. The daemon keeps the child and its PTY alive when clients disconnect.
 - A log request uses `session_id` and either a line count in `tail` or a decimal byte offset in `cursor`. Each reply carries up to 16 KiB of projected text. A follower polls with the UUID and the previous page's `next` cursor until `eof`.
 
+## Managed serial owner operations
+
+Probe the owner `ping` response for `"serial_control_v1":true` before using this extension.
+A missing flag means `unsupported_operation`. The agent endpoint does not accept
+these requests. A generic session with `serial:true` has no port controls.
+
+| Owner operation | Arguments and result |
+| --- | --- |
+| `serial_start` | Supply `name`, one literal `target` and `settings` with baud, databits, stopbits, parity, flow, enter and echo. Registers a closed session after the helper handshake. The CLI issues a separate open by default so a rejected open still leaves the caller with a session UUID. |
+| `serial_status` | Supply `session_id` as a name, UUID or unique prefix. Returns a full owner snapshot. |
+| `serial_open`, `serial_close` | Supply the full `session_id` and `expected_revision`. The daemon checks the revision before accepting even a no-op. Wait for a confirmed result before relying on release. |
+| `serial_grant`, `serial_revoke` | Supply the full `session_id`, `expected_revision` and `bridge_id`. Grant also requires `ttl_ms` from 1000 through 300000, a previously opened device, a live observation grant and an attached controller. |
+
+A successful operation returns `session_id`, `name`, `pid`, `session_state`,
+`managed_serial`, `target`, `settings`, pinned `identity` when available, port
+`state`, `revision`, `stream_start`, `changed`, `uncertain_write`, `last_error`
+and optional `control` with `bridge_id`, `control_id` and `remaining_ms`.
+Revisions and offsets are canonical decimal strings. The port revision advances
+at reservation and completion, including failed open attempts. Hardware grants
+have their own IDs and do not advance the port revision.
+
+Serial control survives an ordinary close. It ends on expiry, takeover,
+revocation or replacement of observation, controller or bridge loss, stop or
+device identity mismatch. Keyboard turns end on close. Closing, disconnecting
+and reopening interrupt waits with `gap` and a resumable cursor. Managed write
+receipts count device bytes after CR translation and require acknowledgement
+from the helper. The existing list, info and MCP schemas stay unchanged.
+
 ## Agent connection
 
 An agent sends its display label with `hello` and receives a fresh `bridge_id`. The daemon binds this UUID to the connection. In addition to `ping` it accepts [six observation and three leased input operations](mcp-v1.md) and `cancel {request_id}` for this connection only. Use full session UUIDs. Requests can complete out of order. Match replies to the request ID. Each bridge can have 16 in-flight calls, including up to four waits. Excess work returns `busy`. A full reply queue or stalled write disconnects the bridge.
@@ -25,11 +53,11 @@ The owner checks `agents` and sends `share {session_id, bridge_id, history, scre
 
 The owner sends `give {session_id, bridge_id, ttl_ms, allow_detached}` for a live grant. The daemon accepts `ttl_ms` from 1,000 to 10,800,000 inclusive. It requires a running session and a controlling attachment unless detached input is explicitly allowed. `take {session_id}` returns control to the human. An input grant never comes from an agent operation.
 
-The agent sends `send_input`, `send_key` or `send_and_wait` with its session UUID, lease UUID and sequence. A single blocking writer checks the live grant, lease, time and sequence immediately before dispatch. It writes one entire action, including its ending, outside the session lock. The latest action and receipt live in memory only for that lease. A partial failure or loss of the request during dispatch freezes agent writes until the owner inspects the session and uses `take`. Check [the tool contract](mcp-v1.md#controlled-input) for the exact retry rules.
+The agent sends `send_input`, `send_key` or `send_and_wait` with its session UUID, lease UUID and sequence. A single session writer checks the live grant, lease, time and sequence immediately before dispatch. It writes one entire action, including its ending, outside the session lock. The latest action and receipt live in memory only for that lease. A partial failure or loss of the request during dispatch freezes agent writes until the owner inspects the session and uses `take`. Check [the tool contract](mcp-v1.md#controlled-input) for the exact retry rules.
 
 ## Interactive connection
 
-`attach` takes `session_id`, `view`, `cols` and `rows`. The last two describe the drawable viewport after reserving the local status row. The response carries the resolved session UUID and a new `attachment_id`. A second controller gets `busy`. The connection now accepts only `key`, `paste`, `resize`, `take`, `resync` and `detach` with that attachment ID. Read-only clients can resize their own viewport, resynchronize or detach. The daemon acknowledges input after the PTY write. Never replay a write after a lost response.
+`attach` takes `session_id`, `view`, `cols` and `rows`. The last two describe the drawable viewport after reserving the local status row. The response carries the resolved session UUID and a new `attachment_id`. A second controller gets `busy`. The connection now accepts only `key`, `paste`, `resize`, `take`, `resync` and `detach` with that attachment ID. Read-only clients can resize their own viewport, resynchronize or detach. The daemon acknowledges input after the PTY write or confirmed managed device write. Never replay a write after a lost response.
 
 A separate `input` event carries the holder, remaining seconds, generation, in-flight and uncertainty flags. Controller key and paste requests echo that generation. The writer discards stale requests across a grant change. A local status row displays these updates outside the PTY grid.
 

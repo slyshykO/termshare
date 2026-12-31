@@ -87,6 +87,8 @@ pub struct Usb {
     pub vid: u16,
     pub pid: u16,
     pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,7 +226,7 @@ pub enum Event {
 }
 
 // Never round a 64-bit counter through a JSON floating-point number.
-mod decimal {
+pub mod decimal {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(n: &u64, serializer: S) -> Result<S::Ok, S::Error> {

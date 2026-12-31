@@ -130,6 +130,7 @@ impl Session {
         self.lifecycle.since = self.now;
         if state != State::Running {
             self.take_input();
+            self.take_serial();
         }
         if matches!(state, State::Failed(_)) && self.transcript.capture() == Capture::Open {
             self.transcript.capture = Capture::Incomplete;

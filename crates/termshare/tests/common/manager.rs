@@ -301,3 +301,26 @@ pub fn covered_attachment() -> Result<()> {
     ensure!(io.read(&mut [0])? == 0);
     panel.assert_absent("partial")
 }
+
+pub fn legacy_daemon_rejects_serial_locally() -> Result<()> {
+    let (root, listener) = endpoint()?;
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_termshare"))
+        .env("TERMSHARE_RUNTIME_DIR", root.path().join("runtime"))
+        .args(["serial", "close", "fixture", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut io = accept(&listener)?;
+    let ping = request(&mut io)?;
+    ensure!(ping["op"] == "ping");
+    reply(&mut io, &ping, json!({"pid":1, "protocol":1, "sessions":1}))?;
+    ensure!(
+        io.read(&mut [0])? == 0,
+        "a serial command reached a legacy daemon"
+    );
+    let result = child.wait_with_output()?;
+    ensure!(!result.status.success());
+    let error: Value = serde_json::from_slice(&result.stdout)?;
+    ensure!(error["error"]["code"] == "unsupported_operation");
+    Ok(())
+}

@@ -206,6 +206,39 @@ safe, press **Enter** once. During startup a keypress can interrupt autoboot.
 - To close it, press **Ctrl+X** while controlling the monitor, or run `termshare stop uart` from another terminal. The board keeps running.
 - After an unplug, check `termshare info uart`, identify the port again and start a fresh session. The monitor does not reconnect automatically.
 
+### Release a port without ending the session
+
+**Unreleased managed mode.** Keep the matching `termshare` and
+`termshare-serial` binaries in the same directory. Use a new session name
+and one literal port path or Windows COM name. Opening or closing the port
+can change DTR or RTS and reset a board.
+
+```sh
+termshare serial start --name board --port /dev/ttyUSB1 --baud 115200 --detached
+termshare attach board
+```
+
+In another terminal, check the device and close the port.
+
+```sh
+termshare serial status board --json
+termshare serial close board
+```
+
+Wait for a successful close before using the port in another program.
+After that program releases the port, run `termshare serial open board`.
+The controller stays attached. The screen starts fresh on reopen and the
+transcript retains earlier output. Output sent while closed is unavailable.
+A close ends any keyboard turn. Grant a new one only at a safe prompt.
+In this mode **Ctrl+X** goes to the device. Use **Ctrl+]** then **d** to
+detach and `termshare stop board` to end the session.
+
+- `--closed` starts without opening the port. `--json` prints one JSON result and implies `--detached` on start. The other line options match the table below.
+- If the first open fails, the command exits unsuccessfully and reports the UUID of the closed session. Check `serial status` and retry `serial open` with that UUID once the device is available. A busy port never triggers an automatic retry.
+- For scripts, save the session UUID and the decimal `revision` from status. Use the UUID and `--expected-revision REVISION` on subsequent changes. On `revision_conflict` or `outcome_unknown`, inspect status again before deciding what to do. A lost reply cannot confirm release.
+- After an identity mismatch or an unplug with weak device identification, verify the hardware before stopping the old session and starting a new one. Existing `run --serial` sessions keep their original behavior.
+- With a controller attached, `termshare serial grant board BRIDGE --for 120s` records a hardware grant for one live observer for 1–300 seconds. `termshare serial revoke board BRIDGE` withdraws only that grant. `termshare take board` reclaims both hardware and keyboard control. The MCP tools to exercise a hardware grant are planned for S5. Only the owner can operate the port in this build.
+
 ### Record a boot log
 
 With `uart` open, start a log follower in a separate terminal **before

@@ -286,6 +286,30 @@ pub struct GrantInfo {
 )]
 pub enum Owner {
     Ping {},
+    /// Register a closed session. Opening is always a separate guarded call.
+    SerialStart {
+        name: String,
+        target: String,
+        settings: termshare_serial_protocol::Settings,
+    },
+    SerialStatus {
+        session_id: String,
+    },
+    SerialOpen(PortChange),
+    SerialClose(PortChange),
+    SerialGrant {
+        session_id: String,
+        bridge_id: String,
+        #[serde(with = "termshare_serial_protocol::decimal")]
+        expected_revision: u64,
+        ttl_ms: u64,
+    },
+    SerialRevoke {
+        session_id: String,
+        bridge_id: String,
+        #[serde(with = "termshare_serial_protocol::decimal")]
+        expected_revision: u64,
+    },
     Agents {},
     Give {
         session_id: String,
@@ -332,6 +356,72 @@ pub enum Owner {
         cursor: Option<String>,
     },
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortChange {
+    pub session_id: String,
+    #[serde(with = "termshare_serial_protocol::decimal")]
+    pub expected_revision: u64,
+}
+
+/// Owner-only. Never serialize these fields into the MCP session list.
+#[derive(Serialize, Deserialize)]
+pub struct SerialStatus {
+    pub session_id: String,
+    pub name: String,
+    pub pid: u32,
+    pub session_state: String,
+    pub managed_serial: bool,
+    pub target: String,
+    pub settings: termshare_serial_protocol::Settings,
+    pub identity: Option<termshare_serial_protocol::Identity>,
+    pub state: termshare_serial_protocol::State,
+    #[serde(with = "termshare_serial_protocol::decimal")]
+    pub revision: u64,
+    pub stream_start: String,
+    pub changed: bool,
+    pub uncertain_write: bool,
+    pub last_error: Option<termshare_serial_protocol::Code>,
+    pub control: Option<SerialGrant>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SerialGrant {
+    pub bridge_id: String,
+    pub control_id: String,
+    pub remaining_ms: u64,
+}
+
+/// A definitive owner rejection, distinct from losing the IPC reply.
+#[derive(Debug, Serialize)]
+pub struct Rejected {
+    pub code: String,
+    pub message: String,
+}
+
+impl Rejected {
+    pub fn new(code: &str, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn device(code: termshare_serial_protocol::Code) -> Self {
+        let value = serde_json::json!(code);
+        let name = value.as_str().expect("serial error code");
+        Self::new(name, &format!("serial helper reported {name}"))
+    }
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Rejected {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -529,5 +619,42 @@ mod tests {
             tx.write_all(&len.to_be_bytes()).await.unwrap();
             assert!(receive::<_, Value>(&mut io).await.is_err());
         }
+    }
+}
+
+#[test]
+fn serial_mutations_are_owner_only_and_revision_checked_on_the_wire() {
+    for op in [
+        "serial_open",
+        "serial_close",
+        "serial_grant",
+        "serial_revoke",
+    ] {
+        let mut args =
+            serde_json::json!({"session_id":"uuid", "expected_revision":"9007199254740993"});
+        if matches!(op, "serial_grant" | "serial_revoke") {
+            args["bridge_id"] = "bridge".into();
+        }
+        if op == "serial_grant" {
+            args["ttl_ms"] = 120000.into();
+        }
+        let mut frame = serde_json::json!({"v":1, "id":"a", "op":op, "args":args});
+        let parsed = serde_json::from_value::<Request<Owner>>(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+        assert!(serde_json::from_value::<Request<Agent>>(frame.clone()).is_err());
+        for revision in [
+            Value::Null,
+            "01".into(),
+            "18446744073709551616".into(),
+            1.into(),
+        ] {
+            frame["args"]["expected_revision"] = revision;
+            assert!(serde_json::from_value::<Request<Owner>>(frame.clone()).is_err());
+        }
+        frame["args"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_revision");
+        assert!(serde_json::from_value::<Request<Owner>>(frame).is_err());
     }
 }

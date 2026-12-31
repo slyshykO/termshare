@@ -1,6 +1,7 @@
 //! Private, one-launch pipe pair. A single driver orders all operations and
 //! drains RX while waiting for a reply. No port transition is a child exit.
 use super::{Backend, Output, READER_SLOTS, Workers, WriteAction};
+use crate::ipc::wire::{Rejected, SerialStatus};
 use anyhow::{Context, Result, bail, ensure};
 use std::{env, process::Stdio, time::Duration};
 use termshare_core::lifecycle::STOP_GRACE;
@@ -19,9 +20,10 @@ use uuid::Uuid;
 const SETUP: Duration = Duration::from_secs(6);
 const WRITE: Duration = Duration::from_millis(2500);
 
-type Reply = oneshot::Sender<Result<(), Code>>;
+pub(in crate::daemon) type Reply = oneshot::Sender<Result<SerialStatus, Code>>;
 
 pub struct Control {
+    pub target: String,
     pub changes: mpsc::Sender<Change>,
     pub stop: CancellationToken,
     pub settings: Settings,
@@ -44,7 +46,7 @@ pub async fn start(target: String, settings: Settings) -> Result<Workers> {
     let helper =
         env::current_exe()?.with_file_name(format!("termshare-serial{}", env::consts::EXE_SUFFIX));
     #[cfg(test)]
-    let helper = tests::helper_path();
+    let helper = helper::helper_path();
     ensure!(helper.is_absolute(), "expected an absolute helper path");
     let mut child = Command::new(helper)
         .arg("--managed")
@@ -65,10 +67,13 @@ pub async fn start(target: String, settings: Settings) -> Result<Workers> {
     let pid = child.id().context("missing helper PID")?;
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    if let Err(error) = timeout(SETUP, handshake(&mut stdin, &mut stdout, target, settings))
-        .await
-        .context("serial handshake timed out")
-        .and_then(|r| r)
+    if let Err(error) = timeout(
+        SETUP,
+        handshake(&mut stdin, &mut stdout, target.clone(), settings),
+    )
+    .await
+    .context("serial handshake timed out")
+    .and_then(|r| r)
     {
         let _ = child.kill().await;
         return Err(error);
@@ -79,6 +84,7 @@ pub async fn start(target: String, settings: Settings) -> Result<Workers> {
     let (events, rx) = mpsc::channel(READER_SLOTS);
     let stop = CancellationToken::new();
     let control = Backend::Managed(Control {
+        target,
         changes,
         stop: stop.clone(),
         settings,
@@ -168,7 +174,7 @@ async fn handshake(
             failed: Failed::Hello,
             code,
             ..
-        } => bail!("serial handshake rejected: {code:?}"),
+        } => bail!(Rejected::device(code)),
         _ => bail!("invalid serial handshake"),
     }
 }
@@ -379,5 +385,8 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     }
 }
 
+#[cfg(test)]
+#[path = "../../../tests/common/helper.rs"]
+mod helper;
 #[cfg(test)]
 mod tests;

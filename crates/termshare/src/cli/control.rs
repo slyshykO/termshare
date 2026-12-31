@@ -37,6 +37,7 @@ pub(super) async fn execute(command: Command) -> Result<()> {
             );
         }
         Command::Daemon(Daemon::Stop { force }) => Client::connect().await?.shutdown(force).await?,
+        Command::Serial(serial) => super::serial::run(serial).await?,
         Command::Ui => super::ui::run().await?,
         Command::Run {
             name,

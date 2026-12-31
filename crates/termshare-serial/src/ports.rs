@@ -166,6 +166,7 @@ mod tests {
 
     fn ports() -> Vec<SerialPortInfo> {
         let usb = SerialPortType::UsbPort(UsbPortInfo {
+            interface: None,
             vid: 0x2e8a,
             pid: 0x000a,
             manufacturer: None,

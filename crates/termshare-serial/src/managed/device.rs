@@ -69,6 +69,7 @@ fn identify(target: &str) -> Result<Pin, Code> {
                         vid: info.vid,
                         pid: info.pid,
                         serial: info.serial_number,
+                        interface: info.interface,
                     }),
                     _ => None,
                 }

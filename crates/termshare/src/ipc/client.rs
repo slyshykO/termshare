@@ -8,17 +8,7 @@ use tokio::time::{sleep, timeout};
 
 use super::{Endpoint, platform, read_record, runtime_dir, wire::*};
 
-/// A definitive owner rejection, distinct from losing the IPC reply.
-#[derive(Debug)]
-pub struct Rejected(String);
-
-impl std::fmt::Display for Rejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Rejected {}
+pub use super::wire::Rejected;
 
 pub struct Client {
     io: Connection<platform::Client>,
@@ -72,7 +62,7 @@ impl Client {
         ensure!(reply.v == VERSION && reply.id == id, "unexpected IPC reply");
         match reply.result {
             Outcome::Ok(value) => Ok(value),
-            Outcome::Error { message, .. } => bail!(Rejected(message)),
+            Outcome::Error { code, message } => bail!(Rejected { code, message }),
         }
     }
 

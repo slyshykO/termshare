@@ -1798,6 +1798,7 @@ dependencies = [
  "crossterm",
  "glob",
  "rustix",
+ "serialport",
  "tempfile",
  "termshare-serial-protocol",
  "tokio",

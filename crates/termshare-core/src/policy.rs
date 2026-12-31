@@ -62,6 +62,19 @@ pub struct Lease {
     pub next_seq: u32,
 }
 
+/// A separate hardware turn, scoped to one session and observation grant.
+/// The daemon only issues it after pinning the managed device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SerialControl {
+    pub id: uuid::Uuid,
+    pub grant: Grant,
+    pub expires_at: Duration,
+}
+
+pub fn valid_serial_duration(ttl: Duration) -> bool {
+    (Duration::from_secs(1)..=Duration::from_secs(300)).contains(&ttl)
+}
+
 /// Identity is the logical action, independent of the current cursor mode.
 /// A named Space is distinct from a text request containing a single space.
 #[derive(Clone, Eq, PartialEq)]
@@ -90,6 +103,7 @@ pub(crate) struct Policy {
     generation: u64,
     controller_attached: bool,
     lease: Option<Lease>,
+    serial: Option<SerialControl>,
     last: Option<LastWrite>,
 }
 
@@ -100,12 +114,18 @@ impl Policy {
     }
 
     pub(crate) fn expire(&mut self, now: Duration) {
+        if self.serial.is_some_and(|turn| now >= turn.expires_at) {
+            self.serial = None;
+        }
         if self.lease.is_some_and(|lease| now >= lease.expires_at) {
             self.take();
         }
     }
 
     fn release(&mut self, bridge: BridgeId) {
+        if self.serial.is_some_and(|turn| turn.grant.bridge == bridge) {
+            self.serial = None;
+        }
         if self.lease.is_some_and(|lease| lease.holder == bridge) {
             self.take();
         }
@@ -181,9 +201,76 @@ impl Session {
 
     pub fn set_controller_attached(&mut self, attached: bool) {
         self.policy.controller_attached = attached;
+        if !attached {
+            self.take_serial();
+        }
         if !attached && self.policy.lease.is_some_and(|lease| !lease.allow_detached) {
             self.take_input();
         }
+    }
+
+    pub fn grant_serial(&mut self, grant: Grant, ttl: Duration) -> Result<SerialControl, Error> {
+        self.authorize(grant)?;
+        if !valid_serial_duration(ttl) {
+            return Err(Error::InvalidSerialDuration);
+        }
+        if self.state() != State::Running || !self.policy.controller_attached {
+            return Err(Error::ControlDenied);
+        }
+        if self.policy.serial.is_some() {
+            return Err(Error::Busy);
+        }
+        let turn = SerialControl {
+            id: uuid::Uuid::new_v4(),
+            grant,
+            expires_at: self.now.checked_add(ttl).ok_or(Error::Overflow)?,
+        };
+        self.policy.serial = Some(turn);
+        Ok(turn)
+    }
+
+    pub fn serial_control(&self) -> Option<(SerialControl, Duration)> {
+        self.policy
+            .serial
+            .map(|turn| (turn, turn.expires_at.saturating_sub(self.now)))
+    }
+
+    /// Revalidate the exact connection and observation generation at the
+    /// dispatch point. An unrelated keyboard holder cannot be displaced.
+    pub fn authorize_serial(&self, grant: Grant, control_id: uuid::Uuid) -> Result<(), Error> {
+        self.authorize(grant)?;
+        let turn = self.policy.serial.ok_or(Error::ControlDenied)?;
+        if turn.id != control_id
+            || turn.grant != grant
+            || self.now >= turn.expires_at
+            || !self.policy.controller_attached
+            || self.state() != State::Running
+        {
+            return Err(Error::ControlDenied);
+        }
+        if self
+            .input_lease()
+            .is_some_and(|lease| lease.holder != grant.bridge)
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
+    pub fn take_serial(&mut self) -> Option<SerialControl> {
+        self.policy.serial.take()
+    }
+
+    pub fn revoke_serial(&mut self, bridge: BridgeId) -> Result<(), Error> {
+        if self
+            .policy
+            .serial
+            .is_none_or(|turn| turn.grant.bridge != bridge)
+        {
+            return Err(Error::ControlDenied);
+        }
+        self.take_serial();
+        Ok(())
     }
 
     pub fn give_input(

@@ -283,6 +283,7 @@ fn main() -> Result<()> {
     }
     #[cfg(unix)]
     {
+        manager::legacy_daemon_rejects_serial_locally()?;
         manager::lost_reply_and_slow_refresh()?;
         manager::covered_attachment()?;
     }

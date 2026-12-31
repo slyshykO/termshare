@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — S0–S2 complete. S3–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0–S3 complete. S4–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -8,7 +8,7 @@ An engineer is watching a board through a USB UART. A firmware utility needs exc
 
 **A closed port is a normal state of a running session.** `termshare stop uart` remains the command that ends the session. Neither a port operation nor the manager sends a command to the board. A board can still reset due to electrical line changes. Output produced while the port is closed cannot be recovered.
 
-### Proposed owner workflow
+### Owner workflow
 
 ```sh
 termshare daemon start
@@ -16,7 +16,7 @@ termshare serial start --name uart --port COM5 --baud 115200 --detached
 termshare attach uart
 ```
 
-Use the following commands from a second terminal or open the controller menu with `Ctrl+]` followed by `m` and choose `p`. On Linux prefer an identified adapter such as a stable `/dev/serial/by-id/…` path. On macOS use the chosen `/dev/cu.…` device.
+Use the following commands from a second terminal. The `p` dialog is planned for S4. On Linux prefer an identified adapter such as a stable `/dev/serial/by-id/…` path. On macOS use the chosen `/dev/cu.…` device.
 
 ```sh
 termshare serial status uart --json
@@ -264,7 +264,7 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 - [x] Account for the Windows PTY-specific LF and Plink restrictions in [input.rs](../../crates/termshare/src/daemon/session/input.rs). Retain them for affected legacy clients. Test managed line endings explicitly. Translate CR exactly once and document how echo and byte counts are reported.
 - [x] Confirm that only acknowledged device writes produce successful managed receipts. A successful OS write cannot prove that firmware processed a command. Test disconnect, bounded teardown, controller resize and stale queued input.
 
-**S2 handoff to the owner API.** The [session backend](../../crates/termshare/src/daemon/session/managed.rs) has internal entry points only. `Handle::start_managed` verifies the private helper handshake and returns a running session with the port closed. In S3, check the name and capacity under the existing startup gate, register the handle, show the control-line warning and call `set_port(true)` unless the owner requested a closed start. A failed first open leaves a registered session. Add owner authorization and revision checks at transition admission before exposing either operation.
+**S2 handoff to the owner API.** The [session backend](../../crates/termshare/src/daemon/session/managed.rs) exposes internal entry points to the owner endpoint. `Handle::start_managed` verifies the private helper handshake and returns a running session with the port closed. S3 registers the handle under the startup gate and uses a separate revision-checked owner request for the initial open. A failed first open leaves a registered session.
 
 - Only the [managed supervisor](../../crates/termshare/src/daemon/supervisor/managed.rs) talks to the helper. It uses a new epoch for every open attempt and checks each reply against the pending operation. Close, disconnect and reopen invalidate queued input and keyboard turns. The controller, viewers, observation grants, PID, session ID and absolute transcript offsets survive. Controller resize updates the virtual grid only. Reopening starts a fresh screen at the current size.
 - Direct reads retain historical bytes. A literal or idle wait interrupted by a stream boundary returns `gap` with `next` at the current stream start or the oldest retained offset, whichever is later. The same applies to a wait starting before the current stream. A combined call retains its confirmed write receipt. No separator or port status is appended to the transcript.
@@ -275,8 +275,15 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 
 ### S3 — Deliver the owner CLI and policy
 
-- [ ] Add the owner commands and IPC capability. Pin device identity, implement status and timed authority, and enforce revision checks in the daemon. Add JSON contract tests.
-- [ ] Demonstrate that an independent process can open the device after close. While it owns the device exclusively, a rejected reopen must leave the helper alive and the external process undisturbed. Release the external handle and explicitly retry.
+- [x] Add the owner commands and IPC capability. Pin device identity, implement status and timed authority, and enforce revision checks in the daemon. Add JSON contract tests.
+- [x] Demonstrate that an independent process can open the device after close. While it owns the device exclusively, a rejected reopen must leave the helper alive and the external process undisturbed. Release the external handle and explicitly retry.
+
+**S3 handoff.** The [owner CLI](../../crates/termshare/src/cli/serial.rs) probes `serial_control_v1` on owner ping. [IPC v1](../ipc-v1.md#managed-serial-owner-operations) documents the six operations. Use the UUID and decimal revision from status for mutations. CLI commands resolve aliases once and support `--expected-revision`. With `--json`, start is detached. An error returns a nonzero exit and an `error.code` field. If the session was created, the initial open error also includes its UUID.
+
+- The helper pins the resolved endpoint on its first identifiable open attempt. It compares the Unix device node where applicable and USB VID, PID, serial and interface when available. The daemon retains the first confirmed identity. A replacement adapter requires a new owner-approved session.
+- The [core policy](../../crates/termshare-core/src/policy.rs) binds one 1–300 second hardware turn to the live observation grant. Granting requires a controller and a previously opened device. Ordinary close preserves the turn. Serial-only revoke preserves observation and keyboard access. `take` reclaims both controls. S5 must recheck `authorize_serial` at dispatch and add the agent capability and request ledger. No serial lifecycle requests are accepted on the agent endpoint yet.
+
+**S3 verification.** The [owner CLI tests](../../crates/termshare/tests/serial.rs) used a private Linux PTY and a separate standalone monitor. A busy reopen left that monitor able to write and the closed helper alive. Explicit retry restored the same UUID and PID. The tests also cover failed first open, stale revisions, adapter replacement, controller loss, takeover and expiry while closed. The old-daemon fixture saw only the capability probe after hello. Linux formatting, Clippy, workspace tests, release checks and archive checksum passed. Extracted binaries found the sibling outside the build tree, failed cleanly with the helper missing and passed close/reopen after restoration. Windows x64 and macOS ARM64 passed cross-checks only. Physical serial devices, signal changes and native execution on those two platforms remain unverified.
 
 ### S4 — Integrate the Ratatui manager
 

@@ -149,6 +149,7 @@ impl Handle {
     pub fn take(&self) -> InputStatus {
         let mut data = self.current();
         data.core.take_input();
+        data.core.take_serial();
         let status = data.status();
         if !data.input.in_flight {
             data.input.uncertain = false;

@@ -4,6 +4,7 @@ mod attach;
 mod console;
 mod control;
 mod doctor;
+mod serial;
 mod ui;
 
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ enum Command {
         #[arg(last = true, required = true, value_name = "PROGRAM")]
         argv: Vec<String>,
     },
+    /// Manage a pinned serial device without detaching the session.
+    Serial(serial::Serial),
     /// List sessions.
     List {
         #[arg(long)]
@@ -107,7 +110,7 @@ enum Command {
         #[arg(long)]
         allow_detached: bool,
     },
-    /// Reclaim input control.
+    /// Reclaim the keyboard and any delegated serial control.
     Take { session: String },
     /// Remove all bridge access to a session.
     Revoke { session: String, bridge: String },
@@ -190,7 +193,22 @@ fn lease_countdown(seconds: u64) -> String {
 }
 
 pub async fn run() -> ExitCode {
-    match control::execute(Command::parse()).await {
+    let command = match Command::try_parse() {
+        Ok(command) => command,
+        Err(error)
+            if error.use_stderr()
+                && std::env::args_os().nth(1).is_some_and(|s| s == "serial")
+                && std::env::args_os().any(|s| s == "--json") =>
+        {
+            println!(
+                "{}",
+                serde_json::json!({"session_id": null, "error": {"code":"invalid_argument","message":error.to_string()}})
+            );
+            return ExitCode::from(2);
+        }
+        Err(error) => error.exit(),
+    };
+    match control::execute(command).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("termshare: {error:#}");

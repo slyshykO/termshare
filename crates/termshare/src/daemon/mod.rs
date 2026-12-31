@@ -177,6 +177,35 @@ impl Daemon {
         registry::shutdown(&self.registry, force).await
     }
 
+    async fn change_port(&self, change: PortChange, open: bool) -> Result<Value> {
+        let session = self
+            .registry
+            .lock()
+            .await
+            .by_id(&change.session_id)
+            .map_err(|_| Rejected::new("not_found", "session not found"))?;
+        Ok(json!(
+            session.change_port(open, change.expected_revision).await?
+        ))
+    }
+
+    async fn serial_access(
+        &self,
+        session_id: &str,
+        bridge_id: &str,
+        revision: u64,
+        ttl: Option<Duration>,
+    ) -> Result<Value> {
+        let registry = self.registry.lock().await;
+        let session = registry
+            .by_id(session_id)
+            .map_err(|_| Rejected::new("not_found", "session not found"))?;
+        let bridge = registry
+            .bridge(bridge_id)
+            .map_err(|e| Rejected::new("not_found", &e.to_string()))?;
+        Ok(json!(session.serial_access(bridge, revision, ttl)?))
+    }
+
     async fn dispatch(&self, operation: Owner) -> Result<Value> {
         match operation {
             Owner::Attach { .. } => unreachable!("attach takes ownership of the stream"),
@@ -185,8 +214,59 @@ impl Daemon {
             )),
             Owner::Ping {} => Ok(
                 json!({"pid":process::id(), "sessions":self.registry.lock().await.sessions.len(),
-                    "version":env!("GIT_VERSION"), "protocol":VERSION}),
+                    "version":env!("GIT_VERSION"), "protocol":VERSION, "serial_control_v1":true}),
             ),
+            Owner::SerialStart {
+                name,
+                target,
+                settings,
+            } => {
+                let _startup = timeout(HELLO_TIMEOUT, self.startup.lock())
+                    .await
+                    .map_err(|_| Rejected::new("busy", "daemon busy starting another session"))?;
+                self.registry
+                    .lock()
+                    .await
+                    .check_create(&name)
+                    .map_err(|e| Rejected::new("busy", &e.to_string()))?;
+                let session = session::Handle::start_managed(name, target, settings).await?;
+                let status = session.serial_status()?;
+                self.registry.lock().await.insert(session);
+                Ok(json!(status))
+            }
+            Owner::SerialStatus { session_id } => {
+                let session = self
+                    .registry
+                    .lock()
+                    .await
+                    .lookup(&session_id)
+                    .map_err(|e| Rejected::new("not_found", &e.to_string()))?;
+                Ok(json!(session.serial_status()?))
+            }
+            Owner::SerialOpen(change) => self.change_port(change, true).await,
+            Owner::SerialClose(change) => self.change_port(change, false).await,
+            Owner::SerialGrant {
+                session_id,
+                bridge_id,
+                expected_revision,
+                ttl_ms,
+            } => {
+                self.serial_access(
+                    &session_id,
+                    &bridge_id,
+                    expected_revision,
+                    Some(Duration::from_millis(ttl_ms)),
+                )
+                .await
+            }
+            Owner::SerialRevoke {
+                session_id,
+                bridge_id,
+                expected_revision,
+            } => {
+                self.serial_access(&session_id, &bridge_id, expected_revision, None)
+                    .await
+            }
             Owner::Give {
                 session_id,
                 bridge_id,
@@ -283,6 +363,10 @@ async fn respond<S: AsyncWrite + Unpin>(
 ) -> Result<()> {
     let result = match result {
         Ok(value) => Outcome::Ok(value),
+        Err(error) if error.is::<Rejected>() => {
+            let Rejected { code, message } = error.downcast::<Rejected>().unwrap();
+            Outcome::Error { code, message }
+        }
         Err(error) => Outcome::Error {
             code: if error.to_string() == session::input::BLOCKED {
                 "input_blocked"

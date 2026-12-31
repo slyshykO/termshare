@@ -113,6 +113,10 @@ pub enum Error {
         "input requires a running session and an attached controller unless detached input is allowed"
     )]
     WriteDenied,
+    #[error("serial control requires a live observation grant and an attached controller")]
+    ControlDenied,
+    #[error("serial control must last between 1 and 300 seconds")]
+    InvalidSerialDuration,
     #[error("another bridge holds input")]
     Busy,
     #[error("input lease must last between 1 second and 3 hours")]

@@ -160,7 +160,7 @@ impl Handle {
                 }
                 Output::Port(update) => {
                     projection = Projection::default();
-                    data.apply_port(update);
+                    self.apply_port(&mut data, update);
                 }
                 Output::Resized(resize) => {
                     grid.resize(resize.cols, resize.rows);
@@ -169,14 +169,17 @@ impl Handle {
                 Output::Eof => {
                     core.transition(Event::OutputEof).unwrap();
                     if let Some(port) = &mut data.port {
-                        port.state = termshare_serial_protocol::State::Closed;
+                        port.transition(termshare_serial_protocol::State::Closed, None);
                     }
                     deadline = None;
                 }
                 Output::Failed => {
                     core.transition(Event::CleanupFailed).unwrap();
                     if let Some(port) = &mut data.port {
-                        port.state = termshare_serial_protocol::State::Unknown;
+                        port.transition(
+                            termshare_serial_protocol::State::Unknown,
+                            Some(termshare_serial_protocol::Code::OutcomeUnknown),
+                        );
                     }
                     self.control.stop();
                 }

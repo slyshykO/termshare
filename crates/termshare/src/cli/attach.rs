@@ -319,6 +319,7 @@ impl Local {
     }
 
     fn update_input(&mut self, status: InputStatus) -> bool {
+        let generation_changed = self.input.generation != status.generation;
         let reclaimed = self.input.holder.is_some() && status.holder.is_none();
         if status.holder != self.input.holder {
             self.notice = if reclaimed {
@@ -329,7 +330,9 @@ impl Local {
             };
         }
         self.input = status;
-        reclaimed
+        // Discard keys captured before a managed port reopened, even
+        // when no keyboard turn was active at the transition.
+        reclaimed || generation_changed
     }
 
     fn status(&self) -> String {
