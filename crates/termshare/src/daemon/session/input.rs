@@ -1,4 +1,4 @@
-//! The blocking PTY writer is the sole dispatch point. Never wait for OS
+//! Both backends share one reservation and completion path. Never wait for OS
 //! input capacity while holding the session lock.
 use std::{
     io::{self, Write},
@@ -20,7 +20,7 @@ use termshare_core::{
 use tokio::{sync::oneshot, time::timeout};
 use uuid::Uuid;
 
-use super::{Attachment, Data, Handle};
+use super::{Attachment, Backend, Data, Handle};
 use crate::{
     ipc::wire::{Action, Agent, InputStatus},
     mcp::types::NamedKey,
@@ -44,7 +44,7 @@ pub(super) struct InputState {
     generation: u64,
     in_flight: bool,
     human_writing: bool,
-    uncertain: bool,
+    pub(super) uncertain: bool,
     timer: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -59,6 +59,18 @@ impl Data {
             in_flight: self.input.in_flight,
             uncertain: self.input.uncertain,
             generation: self.input.generation,
+        }
+    }
+
+    pub(super) fn fence_input(&mut self) {
+        self.core.take_input();
+        self.input.generation = self
+            .input
+            .generation
+            .checked_add(1)
+            .expect("input generation exhausted");
+        if let Some(timer) = self.input.timer.take() {
+            timer.abort();
         }
     }
 
@@ -92,9 +104,10 @@ impl Handle {
             !data.input.uncertain,
             "inspect the device, then use 'take' to acknowledge an uncertain write"
         );
+        ensure!(data.accepts_input(), "serial port is not open");
         ensure!(
             !data.input.in_flight && !data.input.human_writing,
-            "busy: a PTY action is still in flight"
+            "busy: an input action is still in flight"
         );
         let grant = data
             .core
@@ -154,12 +167,14 @@ impl Handle {
             // ConPTY can consume LF, leaving an unterminated command or
             // silently reducing CRLF to CR. Reject the entire serial action.
             if cfg!(windows)
+                && data.port.is_none()
                 && self.serial
                 && matches!(&command.payload, Payload::Text(bytes) if bytes.ends_with(b"\n"))
             {
                 return Err(Error::UnsupportedEnding);
             }
-            if self.plink
+            if data.port.is_none()
+                && self.plink
                 && matches!(command.payload, Payload::Key(k) if k == NamedKey::CtrlC as u8)
             {
                 return Err(Error::UnsupportedKey);
@@ -243,41 +258,107 @@ pub(in crate::daemon) enum WriteAction {
     },
 }
 
+// Both backends reserve at dispatch, then perform I/O without the session lock.
+// Dropping a reserved action (including during supervisor cancellation) is an
+// uncertain write, never a successful receipt.
+pub(in crate::daemon) struct Prepared {
+    pub bytes: Vec<u8>,
+    completion: Option<Completion>,
+}
+
+enum Completion {
+    Human {
+        session: Arc<Handle>,
+        done: oneshot::Sender<anyhow::Result<()>>,
+    },
+    Agent {
+        session: Arc<Handle>,
+        command: Command,
+        receipt: Receipt,
+        done: oneshot::Sender<Result<Receipt, Error>>,
+    },
+}
+
+impl Prepared {
+    pub fn finish(mut self, success: bool) {
+        self.complete(success);
+    }
+
+    fn complete(&mut self, success: bool) {
+        match self.completion.take() {
+            None => {}
+            Some(Completion::Human { session, done }) => {
+                let mut data = session.current();
+                data.input.human_writing = false;
+                if !success && data.port.is_some() {
+                    data.freeze();
+                    session.publish();
+                }
+                drop(data);
+                let _ = done.send(if success {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("write outcome unknown"))
+                });
+            }
+            Some(Completion::Agent {
+                session,
+                command,
+                receipt,
+                done,
+            }) => {
+                let result = command.complete(&session, receipt, success);
+                let _ = done.send(result);
+            }
+        }
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        self.complete(false);
+    }
+}
+
 impl WriteAction {
-    pub(in crate::daemon) fn dispatch(self, writer: &mut dyn Write) -> io::Result<()> {
+    // Drain stale work even if the port stays closed indefinitely. The
+    // session actor may still be applying the last RX and disconnect events.
+    pub(in crate::daemon) fn reject_closed(self) {
         match self {
-            Self::Reply(bytes) => writer.write_all(&bytes)?,
+            Self::Human { done, .. } => {
+                let _ = done.send(Err(anyhow::anyhow!(BLOCKED)));
+            }
+            Self::Agent { done, .. } => {
+                let _ = done.send(Err(Error::LeaseExpired));
+            }
+            Self::Reply(_) => {}
+        }
+    }
+
+    pub(in crate::daemon) fn prepare(self) -> Option<Prepared> {
+        let (bytes, completion) = match self {
+            Self::Reply(bytes) => (bytes, None),
             Self::Human {
                 session,
                 controller,
                 action,
                 done,
             } => {
-                if let Some(session) = session.upgrade() {
-                    let bytes = {
-                        let mut data = session.current();
-                        if done.is_closed() {
-                            return Ok(());
-                        }
-                        match human_bytes(&data, controller, action) {
-                            Ok(bytes) => {
-                                data.input.human_writing = true;
-                                bytes
-                            }
-                            Err(error) => {
-                                let _ = done.send(Err(error));
-                                return Ok(());
-                            }
-                        }
-                    };
-                    let result = writer.write_all(&bytes);
-                    session.current().input.human_writing = false;
-                    let failed = result.is_err();
-                    let _ = done.send(result.map_err(Into::into));
-                    if failed {
-                        return Err(io::Error::other("PTY writer failed"));
-                    }
+                let session = session.upgrade()?;
+                let mut data = session.current();
+                if done.is_closed() {
+                    return None;
                 }
+                let bytes = match human_bytes(&data, controller, action) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        let _ = done.send(Err(error));
+                        return None;
+                    }
+                };
+                data.input.human_writing = true;
+                drop(data);
+                (bytes, Some(Completion::Human { session, done }))
             }
             Self::Agent {
                 session,
@@ -285,14 +366,47 @@ impl WriteAction {
                 phase,
                 done,
             } => {
-                if let Some(session) = session.upgrade() {
-                    let result = command.dispatch(&session, writer, &phase);
-                    let _ = done.send(result);
+                let session = session.upgrade()?;
+                match command.reserve(&session, &phase) {
+                    Ok(Reservation::New(bytes, receipt)) => (
+                        bytes,
+                        Some(Completion::Agent {
+                            session,
+                            command,
+                            receipt,
+                            done,
+                        }),
+                    ),
+                    Ok(Reservation::Cached(receipt)) => {
+                        let _ = done.send(Ok(receipt));
+                        return None;
+                    }
+                    Err(error) => {
+                        let _ = done.send(Err(error));
+                        return None;
+                    }
                 }
+            }
+        };
+        Some(Prepared { bytes, completion })
+    }
+
+    pub(in crate::daemon) fn dispatch(self, writer: &mut dyn Write) -> io::Result<()> {
+        if let Some(action) = self.prepare() {
+            let result = writer.write_all(&action.bytes);
+            let agent = matches!(action.completion, Some(Completion::Agent { .. }));
+            action.finish(result.is_ok());
+            if !agent {
+                result?;
             }
         }
         Ok(())
     }
+}
+
+enum Reservation {
+    Cached(Receipt),
+    New(Vec<u8>, Receipt),
 }
 
 pub(in crate::daemon) struct Command {
@@ -330,42 +444,49 @@ impl Command {
     }
 
     fn check(&self, data: &Data) -> Result<Option<Receipt>, Error> {
-        data.core
-            .check_write(self.grant, self.lease, self.seq, &self.payload)
+        let cached = data
+            .core
+            .check_write(self.grant, self.lease, self.seq, &self.payload)?;
+        if !data.accepts_input() {
+            return Err(Error::WriteDenied);
+        }
+        Ok(cached)
     }
 
-    fn dispatch(
-        self,
-        session: &Handle,
-        writer: &mut dyn Write,
-        phase: &AtomicU8,
-    ) -> Result<Receipt, Error> {
-        let (bytes, receipt) = {
-            let mut data = session.current();
-            if let Some(receipt) = self.check(&data)? {
-                return Ok(receipt);
-            }
-            let bytes = match (&self.payload, self.key) {
-                (Payload::Text(bytes), _) => bytes.clone(),
-                (_, Some(key)) => key
-                    .encode(data.grid.screen().application_cursor())
-                    .map_err(|_| Error::InvalidInput)?,
-                _ => return Err(Error::InvalidInput),
-            };
-            phase
-                .compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| Error::WriterBusy)?;
-            let receipt = data.core.reserve_write(
-                self.grant,
-                self.lease,
-                self.seq,
-                self.payload,
-                bytes.len(),
-            )?;
-            data.input.in_flight = true;
-            (bytes, receipt)
+    fn reserve(&self, session: &Handle, phase: &AtomicU8) -> Result<Reservation, Error> {
+        let mut data = session.current();
+        if let Some(receipt) = self.check(&data)? {
+            return Ok(Reservation::Cached(receipt));
+        }
+        let bytes = match (&self.payload, self.key) {
+            (Payload::Text(bytes), _) => bytes.clone(),
+            (_, Some(key)) => key
+                .encode(data.grid.screen().application_cursor())
+                .map_err(|_| Error::InvalidInput)?,
+            _ => return Err(Error::InvalidInput),
         };
-        let success = writer.write_all(&bytes).is_ok();
+        let count = match &session.control {
+            Backend::Pty(_) => bytes.len(),
+            Backend::Managed(link) => link.settings.enter.device_len(&bytes),
+        };
+        if count > 4096 {
+            return Err(Error::InvalidInput);
+        }
+        phase
+            .compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::WriterBusy)?;
+        let receipt = data.core.reserve_write(
+            self.grant,
+            self.lease,
+            self.seq,
+            self.payload.clone(),
+            count,
+        )?;
+        data.input.in_flight = true;
+        Ok(Reservation::New(bytes, receipt))
+    }
+
+    fn complete(self, session: &Handle, receipt: Receipt, success: bool) -> Result<Receipt, Error> {
         {
             let mut data = session.current();
             data.input.in_flight = false;
@@ -394,7 +515,7 @@ impl Command {
             "ts_ms={timestamp} bridge={} session={} action={action} bytes={} seq={} result={result}",
             self.grant.bridge().0,
             session.id,
-            bytes.len(),
+            receipt.written_bytes,
             self.seq
         );
         if success {
@@ -436,6 +557,7 @@ fn human_bytes(data: &Data, controller: Uuid, action: Action) -> anyhow::Result<
         data.core.state() == State::Running,
         "session no longer running"
     );
+    ensure!(data.accepts_input(), BLOCKED);
     let screen = data.grid.screen();
     let allowed =
         |generation| data.core.input_lease().is_none() && data.input.generation == generation;
@@ -459,7 +581,19 @@ impl Attachment {
 
     pub async fn input(&self, action: Action) -> anyhow::Result<()> {
         ensure!(!self.view, "read-only viewer");
-        ensure!(self.session.current().core.input_lease().is_none(), BLOCKED);
+        {
+            let data = self.session.current();
+            let generation = match &action {
+                Action::Key { generation, .. } | Action::Paste { generation, .. } => *generation,
+                _ => anyhow::bail!(BLOCKED),
+            };
+            ensure!(
+                data.accepts_input()
+                    && data.core.input_lease().is_none()
+                    && generation == data.input.generation,
+                BLOCKED
+            );
+        }
         let (done, reply) = oneshot::channel();
         let input = self.session.input.upgrade().context("writer stopped")?;
         input

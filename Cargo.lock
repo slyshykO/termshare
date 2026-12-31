@@ -1771,6 +1771,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termshare-core",
+ "termshare-serial-protocol",
  "tokio",
  "tokio-util",
  "uuid",

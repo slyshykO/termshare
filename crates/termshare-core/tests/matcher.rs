@@ -344,3 +344,30 @@ fn incomplete_capture_wakes_both_modes_before_their_deadlines() {
         );
     }
 }
+
+#[test]
+fn stream_boundaries_interrupt_waits_but_keep_history() {
+    let (mut session, grant) = running(64);
+    session.append("bo").unwrap();
+    let mut wait = session
+        .wait_for(grant, Offset(0), "boot", DEFAULT_TIMEOUT)
+        .unwrap();
+    assert_eq!(wait.poll(&session), Ok(WaitPoll::Pending));
+    let mut idle = session
+        .wait_for_idle(grant, Offset(2), Duration::from_secs(1), DEFAULT_TIMEOUT)
+        .unwrap();
+    session.stream_boundary().unwrap();
+    session.append("ot").unwrap();
+    for pending in [&mut wait, &mut idle] {
+        assert_eq!(pending.poll(&session), Ok(ready(WaitStatus::Gap, 2)));
+    }
+    let mut historical = session
+        .wait_for(grant, Offset(0), "boot", DEFAULT_TIMEOUT)
+        .unwrap();
+    assert_eq!(historical.poll(&session), Ok(ready(WaitStatus::Gap, 2)));
+    assert_eq!(session.read_for(grant, Offset(0), 64).unwrap().text, "boot");
+    let mut fresh = session
+        .wait_for(grant, Offset(2), "ot", DEFAULT_TIMEOUT)
+        .unwrap();
+    assert_eq!(fresh.poll(&session), Ok(ready(WaitStatus::Matched, 4)));
+}

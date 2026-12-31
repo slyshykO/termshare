@@ -133,14 +133,20 @@ impl Handle {
         let receipt = self.write(grant, input).await?;
         let timeout = Duration::from_millis(args.timeout_ms);
         let wait = self
-            .observe(|core| match (args.literals, args.idle_ms) {
-                (Some(literals), None) => {
-                    core.wait_for_any(grant, receipt.before, &literals, timeout)
+            .observe(|core| {
+                match (args.literals, args.idle_ms) {
+                    (Some(literals), None) => {
+                        core.wait_for_any(grant, receipt.before, &literals, timeout)
+                    }
+                    (None, Some(ms)) => core.wait_for_idle(
+                        grant,
+                        receipt.before,
+                        Duration::from_millis(ms),
+                        timeout,
+                    ),
+                    _ => unreachable!("validated wait condition"),
                 }
-                (None, Some(ms)) => {
-                    core.wait_for_idle(grant, receipt.before, Duration::from_millis(ms), timeout)
-                }
-                _ => unreachable!("validated wait condition"),
+                .map(|wait| wait.in_stream(receipt.stream))
             })
             .await?;
         Ok((receipt, wait))

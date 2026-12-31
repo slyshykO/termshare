@@ -1,4 +1,6 @@
-//! Blocking PTY calls stay off the Tokio runtime.
+//! Supervise PTY children and managed serial helpers independently.
+pub(super) mod managed;
+
 use std::{
     io::{self, Read},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -18,6 +20,7 @@ pub(super) const READ_SIZE: usize = 16 * 1024;
 
 pub enum Output {
     Bytes(Vec<u8>),
+    Port(managed::Update),
     Eof,
     Failed,
     Exited(i32),
@@ -35,9 +38,25 @@ pub enum Control {
     Resize(Resize),
 }
 
+pub enum Backend {
+    Pty(SyncSender<Control>),
+    Managed(managed::Control),
+}
+
+impl Backend {
+    pub fn stop(&self) {
+        match self {
+            Self::Pty(tx) => {
+                let _ = tx.try_send(Control::Stop);
+            }
+            Self::Managed(link) => link.stop.cancel(),
+        }
+    }
+}
+
 pub struct Workers {
     pub pid: u32,
-    pub control: SyncSender<Control>,
+    pub control: Backend,
     pub input: async_queue::WeakSender<WriteAction>,
     pub events: async_queue::Receiver<Output>,
 }
@@ -59,7 +78,7 @@ pub async fn start(launch: Launch) -> Result<Workers> {
         .context("could not start PTY child")?;
     Ok(Workers {
         pid,
-        control,
+        control: Backend::Pty(control),
         input,
         events: rx,
     })

@@ -25,7 +25,7 @@ impl Fixture {
         let (input, writes) = mpsc::channel(8);
         let workers = Workers {
             pid: 1,
-            control: std::sync::mpsc::sync_channel(1).0,
+            control: crate::daemon::supervisor::Backend::Pty(std::sync::mpsc::sync_channel(1).0),
             input: input.downgrade(),
             events: rx,
         };
@@ -249,7 +249,11 @@ async fn cancellation_after_dispatch_is_not_an_interrupt_or_a_retry() {
             Ok(())
         },
     };
-    command.dispatch(&f.session, &mut writer, &phase).unwrap();
+    let Reservation::New(bytes, receipt) = command.reserve(&f.session, &phase).unwrap() else {
+        panic!()
+    };
+    writer.write_all(&bytes).unwrap();
+    command.complete(&f.session, receipt, true).unwrap();
     assert_eq!(writer.bytes, b"abc\r\n");
     assert!(f.session.info().input.uncertain);
 }

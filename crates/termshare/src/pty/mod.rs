@@ -23,7 +23,7 @@ use termshare_core::ids::is_valid_name;
 
 use crate::ipc::wire::Launch;
 
-const ENVIRONMENT: &[&str] = &[
+pub(crate) const ENVIRONMENT: &[&str] = &[
     "PATH",
     "HOME",
     "USER",

@@ -4,7 +4,8 @@
 
 ### Added
 
-- Added a private managed mode to `termshare-serial` that can release and reopen a serial port in the same process. Daemon and user-facing controls are still planned. Existing standalone and PTY sessions keep their current behavior.
+- Added a private managed mode to `termshare-serial` that can release and reopen a serial port in the same process. Existing standalone and PTY sessions keep their current behavior.
+- Added the internal managed serial session backend. Closing the port preserves the session and transcript, ends the keyboard turn and interrupts pending waits. Managed writes require helper acknowledgement. Owner commands and IPC are still planned.
 
 ## 0.4.4 - 2026-12-30
 

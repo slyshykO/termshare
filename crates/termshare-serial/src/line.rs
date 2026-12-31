@@ -29,7 +29,7 @@ pub fn builder(name: &str, line: Settings) -> Result<tokio_serial::SerialPortBui
 }
 
 pub fn translate(input: &[u8], ending: Ending) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(input.len());
+    let mut bytes = Vec::with_capacity(ending.device_len(input));
     for &byte in input {
         match (byte, ending) {
             (b'\r', Ending::Crlf) => bytes.extend_from_slice(b"\r\n"),

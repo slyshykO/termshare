@@ -75,6 +75,7 @@ pub struct Receipt {
     pub seq: u32,
     pub written_bytes: usize,
     pub before: Offset,
+    pub stream: u64,
 }
 
 struct LastWrite {
@@ -274,7 +275,7 @@ impl Session {
     }
 
     /// Reserve exactly one sequence and capture the cursor before releasing
-    /// the session lock. Only the single PTY writer may call this method.
+    /// the session lock. Only the single session writer may call this method.
     pub fn reserve_write(
         &mut self,
         grant: Grant,
@@ -293,6 +294,7 @@ impl Session {
             seq,
             written_bytes: len,
             before: self.transcript.end(),
+            stream: self.stream,
         };
         self.policy.last = Some(LastWrite {
             payload,

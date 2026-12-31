@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — S0 and S1 complete. S2–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0–S2 complete. S3–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -260,9 +260,18 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 
 ### S2 — Add the managed session backend
 
-- [ ] Connect the helper to the existing daemon supervisor, transcript, screen, input and lifetime machinery. Separate physical close from worker EOF. Keep stream boundaries out of the transcript.
-- [ ] Account for the Windows PTY-specific LF and Plink restrictions in [input.rs](../../crates/termshare/src/daemon/session/input.rs). Retain them for affected legacy clients. Test managed line endings explicitly. Translate CR exactly once and document how echo and byte counts are reported.
-- [ ] Confirm that only acknowledged device writes produce successful managed receipts. A successful OS write cannot prove that firmware processed a command. Test disconnect, bounded teardown, controller resize and stale queued input.
+- [x] Connect the helper to the existing daemon supervisor, transcript, screen, input and lifetime machinery. Separate physical close from worker EOF. Keep stream boundaries out of the transcript.
+- [x] Account for the Windows PTY-specific LF and Plink restrictions in [input.rs](../../crates/termshare/src/daemon/session/input.rs). Retain them for affected legacy clients. Test managed line endings explicitly. Translate CR exactly once and document how echo and byte counts are reported.
+- [x] Confirm that only acknowledged device writes produce successful managed receipts. A successful OS write cannot prove that firmware processed a command. Test disconnect, bounded teardown, controller resize and stale queued input.
+
+**S2 handoff to the owner API.** The [session backend](../../crates/termshare/src/daemon/session/managed.rs) has internal entry points only. `Handle::start_managed` verifies the private helper handshake and returns a running session with the port closed. In S3, check the name and capacity under the existing startup gate, register the handle, show the control-line warning and call `set_port(true)` unless the owner requested a closed start. A failed first open leaves a registered session. Add owner authorization and revision checks at transition admission before exposing either operation.
+
+- Only the [managed supervisor](../../crates/termshare/src/daemon/supervisor/managed.rs) talks to the helper. It uses a new epoch for every open attempt and checks each reply against the pending operation. Close, disconnect and reopen invalidate queued input and keyboard turns. The controller, viewers, observation grants, PID, session ID and absolute transcript offsets survive. Controller resize updates the virtual grid only. Reopening starts a fresh screen at the current size.
+- Direct reads retain historical bytes. A literal or idle wait interrupted by a stream boundary returns `gap` with `next` at the current stream start or the oldest retained offset, whichever is later. The same applies to a wait starting before the current stream. A combined call retains its confirmed write receipt. No separator or port status is appended to the transcript.
+- The daemon sends original input bytes. The helper translates each CR once according to the saved Enter setting and leaves explicit LF bytes intact. With Enter set to CRLF, a CR yields CRLF and an explicit CRLF yields CRLF followed by LF. Use CR for one configured Enter. Managed input bypasses ConPTY LF and Plink Ctrl+C restrictions. Optional echo arrives as ordinary RX after the matching acknowledgement and may duplicate a device echo.
+- `written_bytes` counts device bytes after translation. An agent action must fit the 4096-byte limit both before and after translation. Human pastes use ordered parts of at most 16 KiB. Each part needs a matching ID, epoch, part number and count. A receipt confirms serial stream acceptance only. Partial, missing or mismatched replies leave input uncertain and are never retried automatically.
+
+**S2 verification.** Formatting, workspace Clippy, `cargo xtask test` and `cargo xtask check-release` passed on Linux x64. The workspace and tests also passed `cargo check` for Windows x64 and macOS ARM64. [Linux virtual-port tests](../../crates/termshare/src/daemon/session/managed/tests.rs) cover release, same-process reopen, echo, line endings, resize, unplug and bounded shutdown. [Pipe tests](../../crates/termshare/src/daemon/supervisor/managed/tests.rs) exercise delayed and invalid acknowledgements, queued input, multipart pastes, cancelled close and split UTF-8. Normal close and stop allow immediate port reuse. After a forced kill, the Linux PTY master reported hangup and the helper was reaped, but the slave could remain busy because the kernel retained the exclusive flag. Treat forced termination as incomplete. Native Windows and macOS execution and physical UART behavior remain unverified.
 
 ### S3 — Deliver the owner CLI and policy
 

@@ -37,6 +37,8 @@ pub struct Session {
     id: SessionId,
     now: Duration,
     last_output: Duration,
+    stream: u64,
+    stream_start: ids::Offset,
     lifecycle: Lifecycle,
     policy: Policy,
     transcript: Transcript,
@@ -48,6 +50,8 @@ impl Session {
             id: SessionId::random(),
             now: Duration::ZERO,
             last_output: Duration::ZERO,
+            stream: 0,
+            stream_start: ids::Offset(0),
             lifecycle: Lifecycle::default(),
             policy: Policy::default(),
             transcript: Transcript::new(capacity),
@@ -56,6 +60,18 @@ impl Session {
 
     pub fn id(&self) -> SessionId {
         self.id
+    }
+
+    /// A new observation window, even when the previous one was empty.
+    /// History and absolute read cursors are unchanged.
+    pub fn stream_boundary(&mut self) -> Result<(), Error> {
+        self.stream = self.stream.checked_add(1).ok_or(Error::Overflow)?;
+        self.stream_start = self.transcript.end();
+        Ok(())
+    }
+
+    pub fn stream_start(&self) -> ids::Offset {
+        self.stream_start
     }
 
     pub fn transcript(&self) -> &Transcript {

@@ -19,6 +19,17 @@ pub enum Ending {
     Crlf,
 }
 
+impl Ending {
+    /// Expected device byte count. Only the helper transforms the payload.
+    pub fn device_len(self, bytes: &[u8]) -> usize {
+        if self == Self::Crlf {
+            bytes.len() + bytes.iter().filter(|&&b| b == b'\r').count()
+        } else {
+            bytes.len()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Parity {

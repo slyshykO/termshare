@@ -20,7 +20,7 @@ async fn stalled_readers_do_not_block_capture_or_control() -> Result<()> {
     let (events, rx) = mpsc::channel(READER_SLOTS);
     let workers = Workers {
         pid: 7,
-        control: std::sync::mpsc::sync_channel(1).0,
+        control: crate::daemon::supervisor::Backend::Pty(std::sync::mpsc::sync_channel(1).0),
         input: mpsc::channel(1).0.downgrade(),
         events: rx,
     };

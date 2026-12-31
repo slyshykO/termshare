@@ -1,7 +1,7 @@
 //! One actor drains a bounded queue per session. A slow IPC reader never
 //! holds the PTY or blocks the actor while it waits on the client.
 use std::{
-    sync::{Arc, Mutex, mpsc::SyncSender},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::supervisor::{self, Control, Output, Resize};
+use super::supervisor::{self, Backend, Control, Output, Resize};
 use crate::{
     ipc::wire::{Info, Launch, LogPage},
     terminal::{
@@ -29,6 +29,7 @@ use input::{InputState, WriteAction};
 pub(super) mod input;
 #[cfg(test)]
 mod load;
+mod managed;
 mod observation;
 
 struct Data {
@@ -37,6 +38,7 @@ struct Data {
     controller: Option<Uuid>,
     viewers: usize,
     input: InputState,
+    port: Option<managed::Port>,
 }
 
 pub struct Handle {
@@ -47,7 +49,7 @@ pub struct Handle {
     plink: bool,
     start: Instant,
     state: Mutex<Data>,
-    control: SyncSender<Control>,
+    control: Backend,
     input: mpsc::WeakSender<WriteAction>,
     revision: watch::Sender<u64>,
     done: watch::Receiver<Option<Instant>>,
@@ -67,7 +69,7 @@ impl Handle {
         Self::from_workers(workers, name, cols, rows, serial, plink)
     }
 
-    fn from_workers(
+    pub(super) fn from_workers(
         workers: supervisor::Workers,
         name: String,
         cols: u16,
@@ -91,6 +93,7 @@ impl Handle {
                 controller: None,
                 viewers: 0,
                 input: InputState::default(),
+                port: matches!(workers.control, Backend::Managed(_)).then(managed::Port::new),
             }),
             control: workers.control,
             input: workers.input,
@@ -127,7 +130,7 @@ impl Handle {
             let Some(event) = event else { break };
             let text = match &event {
                 Output::Bytes(bytes) => projection.feed(bytes),
-                Output::Eof => projection.finish(),
+                Output::Eof | Output::Failed | Output::Port(_) => projection.finish(),
                 _ => "",
             };
             let mut data = self.state.lock().unwrap();
@@ -146,12 +149,18 @@ impl Handle {
             match event {
                 Output::Bytes(bytes) => {
                     let bytes = grid.feed(&bytes);
-                    if !bytes.is_empty()
+                    // A ConPTY startup query is never a managed device request.
+                    if matches!(self.control, Backend::Pty(_))
+                        && !bytes.is_empty()
                         && core.state() == State::Running
                         && let Some(input) = self.input.upgrade()
                     {
                         let _ = input.try_send(WriteAction::Reply(bytes));
                     }
+                }
+                Output::Port(update) => {
+                    projection = Projection::default();
+                    data.apply_port(update);
                 }
                 Output::Resized(resize) => {
                     grid.resize(resize.cols, resize.rows);
@@ -159,11 +168,17 @@ impl Handle {
                 }
                 Output::Eof => {
                     core.transition(Event::OutputEof).unwrap();
+                    if let Some(port) = &mut data.port {
+                        port.state = termshare_serial_protocol::State::Closed;
+                    }
                     deadline = None;
                 }
                 Output::Failed => {
                     core.transition(Event::CleanupFailed).unwrap();
-                    let _ = self.control.try_send(Control::Stop);
+                    if let Some(port) = &mut data.port {
+                        port.state = termshare_serial_protocol::State::Unknown;
+                    }
+                    self.control.stop();
                 }
                 Output::Exited(code) => {
                     core.transition(Event::ChildExited(ChildExit { code: Some(code) }))
@@ -189,7 +204,7 @@ impl Handle {
         let core = &mut self.state.lock().unwrap().core;
         if core.child_exit().is_none() && matches!(core.state(), State::Running | State::Draining) {
             core.transition(Event::Stop).unwrap();
-            let _ = self.control.try_send(Control::Stop);
+            self.control.stop();
             self.publish();
         }
     }
@@ -335,14 +350,18 @@ impl Attachment {
         );
         let (done, reply) = oneshot::channel();
         {
-            let data = self.session.state.lock().unwrap();
+            let mut data = self.session.state.lock().unwrap();
             if self.view || data.grid.size() == (cols, rows) || data.core.state() != State::Running
             {
                 return Ok(());
             }
             ensure!(data.controller == Some(self.id), "controller required");
-            self.session
-                .control
+            let Backend::Pty(control) = &self.session.control else {
+                data.grid.resize(cols, rows);
+                self.session.publish();
+                return Ok(());
+            };
+            control
                 .try_send(Control::Resize(Resize { cols, rows, done }))
                 .map_err(|_| anyhow::anyhow!("resize unavailable"))?;
         }

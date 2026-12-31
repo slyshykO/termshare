@@ -65,6 +65,7 @@ enum Mode {
 }
 
 pub struct Wait {
+    stream: u64,
     grant: Grant,
     mode: Mode,
     matched_index: Option<usize>,
@@ -154,6 +155,7 @@ impl Session {
             return Err(Error::InvalidTimeout);
         }
         Ok(Wait {
+            stream: self.stream,
             grant,
             mode,
             matched_index: None,
@@ -174,6 +176,13 @@ fn advance(needle: &[u8], prefix: &[usize], mut matched: usize, byte: u8) -> usi
 }
 
 impl Wait {
+    /// A combined wait must observe the same stream as its write, even
+    /// when a close raced registration at exactly the receipt offset.
+    pub fn in_stream(mut self, stream: u64) -> Self {
+        self.stream = stream;
+        self
+    }
+
     pub fn matched_index(&self) -> Option<usize> {
         self.matched_index
     }
@@ -195,6 +204,14 @@ impl Wait {
         if let Some(result) = self.result {
             session.authorize(self.grant)?;
             return Ok(WaitPoll::Ready(result));
+        }
+        if self.stream != session.stream || self.position < session.stream_start {
+            session.authorize(self.grant)?;
+            return Ok(self.finish(
+                WaitStatus::Gap,
+                session.stream_start.max(session.transcript.base()),
+                session.transcript.capture() == crate::transcript::Capture::Incomplete,
+            ));
         }
         let Mode::Text(patterns) = &mut self.mode else {
             return self.poll_idle(session);
