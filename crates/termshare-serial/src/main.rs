@@ -1,15 +1,18 @@
 //! A standalone PTY child based on https://github.com/dhylands/serial-monitor.
 #[cfg(test)]
 mod fake;
+mod line;
+mod managed;
 mod monitor;
 mod ports;
 
 use anyhow::{Context, Result};
 use clap::{
-    Parser, ValueEnum,
+    Parser,
     builder::{PossibleValuesParser, TypedValueParser},
 };
-use tokio_serial::{DataBits, FlowControl, Parity, SerialStream, StopBits};
+use termshare_serial_protocol::{Ending, Flow, Parity, Settings};
+use tokio_serial::SerialStream;
 
 #[derive(Parser)]
 #[command(
@@ -35,14 +38,12 @@ struct Options {
     baud: u32,
 
     /// Data bits per character (5 to 8).
-    #[arg(long, default_value = "8", value_parser = clap::value_parser!(u8).range(5..=8)
-        .map(|n| DataBits::try_from(n).unwrap()))]
-    databits: DataBits,
+    #[arg(long, default_value = "8", value_parser = clap::value_parser!(u8).range(5..=8))]
+    databits: u8,
 
     /// Stop bits per character (1 or 2).
-    #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=2)
-        .map(|n| StopBits::try_from(n).unwrap()))]
-    stopbits: StopBits,
+    #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=2))]
+    stopbits: u8,
 
     /// Parity checking.
     #[arg(long, default_value = "none", value_parser = PossibleValuesParser::new(["none", "odd", "even"])
@@ -51,11 +52,12 @@ struct Options {
 
     /// Flow control (software uses XON/XOFF, hardware uses RTS/CTS).
     #[arg(long, default_value = "none", value_parser = PossibleValuesParser::new(["none", "software", "hardware"])
-        .map(|s| s.parse::<FlowControl>().unwrap()))]
-    flow: FlowControl,
+        .map(|s| match s.as_str() { "hardware" => Flow::Hardware, "software" => Flow::Software, _ => Flow::None }))]
+    flow: Flow,
 
     /// Bytes to send for Enter (CR).
-    #[arg(long, value_enum, default_value = "cr")]
+    #[arg(long, default_value = "cr", value_parser = PossibleValuesParser::new(["cr", "lf", "crlf"])
+        .map(|s| match s.as_str() { "lf" => Ending::Lf, "crlf" => Ending::Crlf, _ => Ending::Cr }))]
     enter: Ending,
 
     /// Echo transmitted bytes locally.
@@ -67,15 +69,32 @@ struct Options {
     ctrl_y_exit: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Ending {
-    Cr,
-    Lf,
-    Crlf,
+impl Options {
+    fn settings(&self) -> Settings {
+        Settings {
+            baud: self.baud,
+            databits: self.databits,
+            stopbits: self.stopbits,
+            parity: self.parity,
+            flow: self.flow,
+            enter: self.enter,
+            echo: self.echo,
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--managed")])
+    {
+        return managed::run();
+    }
+    standalone()
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn standalone() -> Result<()> {
     let options = Options::parse();
     if options.list {
         for port in options.selection.list()? {
@@ -89,11 +108,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let builder = tokio_serial::new(&name, options.baud)
-        .data_bits(options.databits)
-        .stop_bits(options.stopbits)
-        .parity(options.parity)
-        .flow_control(options.flow);
+    let builder = line::builder(&name, options.settings())?;
     let port = SerialStream::open(&builder).with_context(|| format!("opening {name}"))?;
     monitor::run(port, &name, &options).await
 }
@@ -105,11 +120,7 @@ mod tests {
     #[test]
     fn line_settings_and_conflicting_modes() {
         let opts = Options::try_parse_from(["monitor", "-p", "COM1"]).unwrap();
-        assert_eq!(opts.baud, 115200);
-        assert_eq!(opts.databits, DataBits::Eight);
-        assert_eq!(opts.parity, Parity::None);
-        assert_eq!(opts.stopbits, StopBits::One);
-        assert_eq!(opts.flow, FlowControl::None);
+        assert_eq!(opts.settings(), Settings::default());
         for args in [
             ["--list", "--find"],
             ["--baud", "0"],

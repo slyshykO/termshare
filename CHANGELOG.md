@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Added a private managed mode to `termshare-serial` that can release and reopen a serial port in the same process. Daemon and user-facing controls are still planned. Existing standalone and PTY sessions keep their current behavior.
+
 ## 0.4.4 - 2026-12-30
 
 ### Added

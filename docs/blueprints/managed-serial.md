@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — S0 complete. S1–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0 and S1 complete. S2–S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -87,7 +87,7 @@ A supervised child with piped stdio can use `tokio::process` with the `process` 
 
 ## 4. Helper protocol and state machine
 
-Define a private versioned codec. A suggested v1 frame uses a four-byte big-endian body length, a one-byte kind, a four-byte big-endian JSON header length, a UTF-8 JSON header, and optional raw bytes. Body length covers kind, header length, header and payload. Bound the body at 128 KiB, header at 8 KiB, RX chunks at 16 KiB and individual wire TX chunks at 16 KiB. Validate sizes before allocation. Use checked arithmetic, exact payload lengths and explicit version negotiation. No text delimiter, magic byte or escape sequence in device data may trigger a command.
+The private [v1 codec](../../crates/termshare-serial-protocol/src/codec.rs) uses a four-byte big-endian body length, a one-byte kind, a four-byte big-endian JSON header length, a UTF-8 JSON header and optional raw bytes. Body length covers kind, header length, header and payload. Kind 1 carries a request and kind 2 carries an event. The strict [header types](../../crates/termshare-serial-protocol/src/lib.rs) use a snake-case `type` tag and canonical decimal strings for 64-bit counters. The body limit is 128 KiB, the header limit is 8 KiB and each RX or TX payload must contain between one byte and 16 KiB. Only `write` and `rx` can carry a payload. Their `len` must match the exact number of raw bytes. A malformed or truncated frame ends the connection.
 
 | Direction | Messages and required semantics |
 |---|---|
@@ -247,8 +247,16 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 
 ### S1 — Implement the helper and codec
 
-- [ ] Add the shared protocol crate, fixed frame bounds, handshake, managed entry point and port state machine. Implement typed failures, bounded shutdown and control-line warnings.
-- [ ] Drive a managed helper through pipes in an integration test. Open, transmit, close, verify that no task retains the port, then reopen without changing PID. Test arbitrary binary payloads, fragmented frames and parent EOF.
+- [x] Add the shared protocol crate, fixed frame bounds, handshake, managed entry point and port state machine. Implement typed failures, bounded shutdown and control-line warnings.
+- [x] Drive a managed helper through pipes in an integration test. Open, transmit, close, verify that no task retains the port, then reopen without changing PID. Test arbitrary binary payloads, fragmented frames and parent EOF.
+
+**S1 handoff to the daemon.** Launch [the helper](../../crates/termshare-serial/src/managed.rs) with only `--managed` and private pipes. Send a v1 `Hello` with a non-nil launch UUID, one literal absolute device path or Windows COM name and all line settings. Verify the UUID, version and `managed_serial` flag in `Ready`. Show the DTR/RTS reset warning before opening. The helper starts closed at epoch zero. The first open attempt pins the resolved device when identifiable, even when acquisition fails because it is busy.
+
+- Allocate a strictly increasing epoch for each fresh open attempt, including retries after failure. Use the current epoch for close and write. An open at the already-open epoch leaves the hardware alone.
+- Send one write part at a time. Write IDs increase within an epoch. Parts start at zero, increase by one and end with `final: true`. The helper applies CR translation once. `Written.count` counts bytes accepted by the serial stream after translation. Optional echo returns those bytes in RX frames after the receipt. Firmware processing remains unconfirmed.
+- Keep draining events while waiting for replies. A device write or pipe output has a two-second deadline. The handshake and device transitions have five-second deadlines. Treat a lost reply as uncertain. A partial or stalled serial write reports `outcome_unknown` and releases the stream. Parent EOF and `Shutdown` terminate the helper. Only a matching `Closed` confirms an explicit release.
+
+**S1 verification.** The [Linux pipe tests](../../crates/termshare-serial/tests/managed.rs) passed with private PTYs, all 256 byte values, fragmented frames, a separate process holding the port, same-PID reopen, rejected stale input, symlink replacement, unplug and parent EOF. Codec and fake-port tests cover size limits, malformed frames, multipart writes, partial writes and stalled I/O. The tests compiled for Windows x64 and macOS ARM64. Native execution on those platforms and physical control-line behavior remain unverified.
 
 ### S2 — Add the managed session backend
 

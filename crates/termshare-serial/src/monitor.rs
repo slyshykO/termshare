@@ -44,18 +44,9 @@ fn keyboard(exit: u8, ending: Ending) -> mpsc::Receiver<io::Result<Vec<u8>>> {
 }
 
 fn encode(input: &[u8], exit: u8, ending: Ending) -> (Vec<u8>, bool) {
-    let mut bytes = Vec::with_capacity(input.len());
-    for &byte in input {
-        if byte == exit {
-            return (bytes, true);
-        }
-        match (byte, ending) {
-            (b'\r', Ending::Crlf) => bytes.extend_from_slice(b"\r\n"),
-            (b'\r', Ending::Lf) => bytes.push(b'\n'),
-            _ => bytes.push(byte),
-        }
-    }
-    (bytes, false)
+    let stop = input.iter().position(|&byte| byte == exit);
+    let payload = &input[..stop.unwrap_or(input.len())];
+    (crate::line::translate(payload, ending), stop.is_some())
 }
 
 pub async fn run(port: SerialStream, name: &str, options: &Options) -> Result<()> {

@@ -11,8 +11,14 @@ anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 glob.workspace = true
-tokio.workspace = true
+termshare-serial-protocol.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 tokio-serial.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
+uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["pty", "event", "termios"] }
+tempfile.workspace = true
