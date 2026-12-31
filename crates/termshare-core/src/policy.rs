@@ -104,6 +104,7 @@ pub(crate) struct Policy {
     controller_attached: bool,
     lease: Option<Lease>,
     serial: Option<SerialControl>,
+    expired_serial: Option<SerialControl>,
     last: Option<LastWrite>,
 }
 
@@ -115,7 +116,7 @@ impl Policy {
 
     pub(crate) fn expire(&mut self, now: Duration) {
         if self.serial.is_some_and(|turn| now >= turn.expires_at) {
-            self.serial = None;
+            self.expired_serial = self.serial.take();
         }
         if self.lease.is_some_and(|lease| now >= lease.expires_at) {
             self.take();
@@ -225,6 +226,7 @@ impl Session {
             grant,
             expires_at: self.now.checked_add(ttl).ok_or(Error::Overflow)?,
         };
+        self.policy.expired_serial = None;
         self.policy.serial = Some(turn);
         Ok(turn)
     }
@@ -239,6 +241,13 @@ impl Session {
     /// dispatch point. An unrelated keyboard holder cannot be displaced.
     pub fn authorize_serial(&self, grant: Grant, control_id: uuid::Uuid) -> Result<(), Error> {
         self.authorize(grant)?;
+        if self
+            .policy
+            .expired_serial
+            .is_some_and(|turn| turn.grant == grant && turn.id == control_id)
+        {
+            return Err(Error::ControlExpired);
+        }
         let turn = self.policy.serial.ok_or(Error::ControlDenied)?;
         if turn.id != control_id
             || turn.grant != grant

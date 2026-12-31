@@ -90,7 +90,10 @@ To release the port for another program while keeping your session, use
 [managed serial mode](docs/usage.md#release-a-port-without-ending-the-session)
 (unreleased). Start with `termshare serial start --name uart --port /dev/ttyACM0`.
 Press **Ctrl+]** then **m**, or run `termshare ui` separately. Press `p`
-for port status, close, reopen and hardware permissions.
+for port status, close, reopen and hardware permissions. An observer can use
+`serial_status`. A separate [hardware grant](docs/mcp-v1.md#managed-serial-ports)
+allows `serial_close` and `serial_open` for the approved device. Either action
+may reset the board.
 
 For a PTY session with the standalone monitor, start it as a serial child.
 
@@ -199,7 +202,7 @@ checkout use the Cargo package version.
 
 The [detached integration test](crates/termshare/tests/detached.rs) uses a private temporary runtime. It recovers from a killed daemon, rejects the wrong endpoint token, kills a real log follower, checks the child's PID and counter, drains final output and verifies that the fixture releases a file lock on shutdown.
 
-The [MCP test](crates/termshare/tests/mcp.rs) runs two live bridges, checks all nine tool schemas and verifies that concurrent duplicate requests reach a raw PTY only once. The [writer tests](crates/termshare/src/daemon/session/input/tests.rs) force short writes, takeover, cancellation and partial failure.
+The [MCP test](crates/termshare/tests/mcp.rs) runs two live bridges, checks all twelve tool schemas and verifies that concurrent duplicate requests reach a raw PTY only once. The [writer tests](crates/termshare/src/daemon/session/input/tests.rs) force short writes, takeover, cancellation and partial failure.
 
 The [interactive test](crates/termshare/tests/interactive.rs) drives the real client through a second native PTY. It exercises read-only viewing, exclusive control, keyboard input, resize, detach, client loss and reattachment.
 

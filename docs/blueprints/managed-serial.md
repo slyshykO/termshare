@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — S0–S4 complete. S5 and S6 remain planned. Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0–S5 complete. S6 remains planned. Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -281,7 +281,7 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 **S3 handoff.** The [owner CLI](../../crates/termshare/src/cli/serial.rs) probes `serial_control_v1` on owner ping. [IPC v1](../ipc-v1.md#managed-serial-owner-operations) documents the six operations. Use the UUID and decimal revision from status for mutations. CLI commands resolve aliases once and support `--expected-revision`. With `--json`, start is detached. An error returns a nonzero exit and an `error.code` field. If the session was created, the initial open error also includes its UUID.
 
 - The helper pins the resolved endpoint on its first identifiable open attempt. It compares the Unix device node where applicable and USB VID, PID, serial and interface when available. The daemon retains the first confirmed identity. A replacement adapter requires a new owner-approved session.
-- The [core policy](../../crates/termshare-core/src/policy.rs) binds one 1–300 second hardware turn to the live observation grant. Granting requires a controller and a previously opened device. Ordinary close preserves the turn. Serial-only revoke preserves observation and keyboard access. `take` reclaims both controls. S5 must recheck `authorize_serial` at dispatch and add the agent capability and request ledger. No serial lifecycle requests are accepted on the agent endpoint yet.
+- The [core policy](../../crates/termshare-core/src/policy.rs) binds one 1–300 second hardware turn to the live observation grant. Granting requires a controller and a previously opened device. Ordinary close preserves the turn. Serial-only revoke preserves observation and keyboard access. `take` reclaims both controls. See S5 for the agent endpoint and driver checks.
 
 **S3 verification.** The [owner CLI tests](../../crates/termshare/tests/serial.rs) used a private Linux PTY and a separate standalone monitor. A busy reopen left that monitor able to write and the closed helper alive. Explicit retry restored the same UUID and PID. The tests also cover failed first open, stale revisions, adapter replacement, controller loss, takeover and expiry while closed. The old-daemon fixture saw only the capability probe after hello. Linux formatting, Clippy, workspace tests, release checks and archive checksum passed. Extracted binaries found the sibling outside the build tree, failed cleanly with the helper missing and passed close/reopen after restoration. Windows x64 and macOS ARM64 passed cross-checks only. Physical serial devices, signal changes and native execution on those two platforms remain unverified.
 
@@ -292,13 +292,19 @@ Each milestone ends in a testable change. S0–S3 and S5 can be implemented befo
 
 **S4 handoff.** The [manager](../../crates/termshare/src/cli/ui/) checks owner capabilities and reads serial status by UUID. In `p`, use `c` or `o` for port changes and `g` or `r` for hardware grants. Each confirmation includes the device, baud and revision. The panel rechecks the selection, grant ID and port status before sending a single owner request. A target that cannot fit in the dialog requires the serial CLI. See the [usage guide](../usage.md#release-a-port-without-ending-the-session).
 
-**S4 verification.** The [Linux virtual port tests](../../crates/termshare/tests/serial.rs) exercised both panels. The controller stayed attached while an independent monitor acquired the released port. Reopening preserved the UUID and PID, delivered new output and left the transcript free of panel text. Hardware-only revoke preserved keyboard and observation access. See [M6](ratatui-manager.md#m6--connect-the-managed-serial-backend) for scope and platform limits. S5 must verify MCP status against these same owner observations.
+**S4 verification.** The [Linux virtual port tests](../../crates/termshare/tests/serial.rs) exercised both panels. The controller stayed attached while an independent monitor acquired the released port. Reopening preserved the UUID and PID, delivered new output and left the transcript free of panel text. Hardware-only revoke preserved keyboard and observation access. See [M6](ratatui-manager.md#m6--connect-the-managed-serial-backend) for scope and platform limits. S5 extends the comparison to MCP.
 
 ### S5 — Expose MCP and test retry behavior
 
-- [ ] Extend agent negotiation, operation validation, scoped work dispatch and authorization at the actual dispatch point. Publish the three tools and update [MCP documentation](../mcp-v1.md). Regenerate schemas from Rust.
-- [ ] Update [the MCP test](../../crates/termshare/tests/mcp.rs) from nine to twelve tools and three to five mutations in the full configuration. Test both supported MCP protocol versions, an older daemon, duplicate calls and two bridges with the same display label.
-- [ ] Test read-only, keyboard-only, control-only and combined rights. Cover expiry while closed, revocation before dispatch, owner takeover, authenticated reconnect and an old request arriving after a subsequent reopen. Assert exactly one hardware transition per accepted intent.
+- [x] Extend agent negotiation, operation validation, scoped work dispatch and authorization at the actual dispatch point. Publish the three tools and update [MCP documentation](../mcp-v1.md). Regenerate schemas from Rust.
+- [x] Update [the MCP test](../../crates/termshare/tests/mcp.rs) from nine to twelve tools and three to five mutations in the full configuration. Test both supported MCP protocol versions, an older daemon, duplicate calls and two bridges with the same display label.
+- [x] Test read-only, keyboard-only, control-only and combined rights. Cover expiry while closed, revocation before dispatch, owner takeover, authenticated reconnect and an old request arriving after a subsequent reopen. Assert exactly one hardware transition per accepted intent.
+
+**S5 handoff.** The [MCP bridge](../../crates/termshare/src/mcp/tools.rs) exposes twelve tools, including five mutations. Both MCP versions generate schemas from the [Rust types](../../crates/termshare/src/mcp/types.rs) at discovery. The [agent endpoint](../../crates/termshare/src/daemon/agent.rs) advertises `serial_control_v1` independently of extended waits. Device paths, line settings and adapter identifiers stay in the owner view. See the [serial contract](../mcp-v1.md#managed-serial-ports).
+
+The [session ledger](../../crates/termshare/src/daemon/session/managed/agent.rs) keeps up to 64 accepted intents per hardware grant. Admission checks authority before looking up a duplicate and checks the revision before accepting a new intent. The driver checks the live grant, keyboard holder, revision and cancellation immediately before committing a change. A dispatched transition finishes independently of caller lifetime. The session rechecks rights before returning results.
+
+**S5 verification.** The [Linux virtual port test](../../crates/termshare/tests/mcp/serial.rs) used two same-label bridges, an attached controller and a standalone panel. CLI, MCP and panel agreed on the closed and reopened states. Duplicate close, late replay after open, grant exhaustion, expiry while closed, takeover, reconnect and fresh input all passed. [Driver tests](../../crates/termshare/src/daemon/supervisor/managed/tests.rs) exercised pre-dispatch revocation, cancellation, lost acknowledgement and terminal device errors. The packaged bridge also ran against the S4 daemon built from `2580d20` on both MCP versions. Serial requests returned `unsupported_operation` while listing sessions and extended waits continued to work. Linux workspace tests, formatting, Clippy, release checks and archive checksum passed. Windows x64 GNU and macOS ARM64 were cross-checked only. Native platform and physical device checks remain in S6.
 
 ### S6 — Verify native targets and document limitations
 

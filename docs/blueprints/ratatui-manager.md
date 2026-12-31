@@ -2,7 +2,7 @@
 
 Implementation plan for Codex • M0–M6 implemented • Target repository [slyshykO/termshare](https://github.com/slyshykO/termshare)
 
-**Starting point** — [v0.4.3, commit b47088d](https://github.com/slyshykO/termshare/tree/b47088d86e6eb149a9d886e8741e850a97277580). The checkboxes track implementation. MCP serial commands remain in the companion plan.
+**Starting point** — [v0.4.3, commit b47088d](https://github.com/slyshykO/termshare/tree/b47088d86e6eb149a9d886e8741e850a97277580). The checkboxes track implementation. The companion plan covers MCP serial commands.
 
 ## 1. User experience and scope
 
@@ -278,7 +278,7 @@ The local Linux checks included the two-panel shell smoke test in `tests/mcp/man
 
 **Exit criterion.** CLI, panel and MCP report the same confirmed state. Closing the dialog never changes the hardware. A serial transition never detaches the controller or stops the helper.
 
-**M6 verification.** The owner CLI and both panel modes agreed in the [virtual serial tests](../../crates/termshare/tests/serial.rs). A private Linux PTY stood in for the board. The tests checked cancellation, independent port reuse, fresh output on the same controller and separate keyboard and hardware grants. [Manager tests](../../crates/termshare/src/cli/ui/tests.rs) cover the 72×18 layout, stale revisions, pending writes, grant replacement and expiry. MCP port status and the three-way comparison await [S5](managed-serial.md#s5--expose-mcp-and-test-retry-behavior).
+**M6 verification.** The owner CLI and both panel modes agreed in the [virtual serial tests](../../crates/termshare/tests/serial.rs). A private Linux PTY stood in for the board. The tests checked cancellation, independent port reuse, fresh output on the same controller and separate keyboard and hardware grants. [Manager tests](../../crates/termshare/src/cli/ui/tests.rs) cover the 72×18 layout, stale revisions, pending writes, grant replacement and expiry. The [S5 integration test](../../crates/termshare/tests/mcp/serial.rs) also confirmed that the CLI, panel and MCP agree on port state and revision during an agent-controlled close and reopen.
 
 The Linux x64 release build of `termshare` grew from 6,000,904 bytes at S3 to 6,052,960 bytes at S4 (+52,056 bytes, 0.87%) using the same stable toolchain and `cargo build --release --locked -p termshare`. No new dependencies. Linux workspace tests, formatting, Clippy, release checks and the archive checksum passed. Windows x64 GNU and macOS ARM64 passed compile checks only. Native tests on those systems, physical ports and DTR/RTS behavior remain unverified.
 

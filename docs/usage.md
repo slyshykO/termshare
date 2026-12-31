@@ -246,7 +246,7 @@ detach and `termshare stop board` to end the session.
 - If the first open fails, the command exits unsuccessfully and reports the UUID of the closed session. Check `serial status` and retry `serial open` with that UUID once the device is available. A busy port never triggers an automatic retry.
 - For scripts, save the session UUID and the decimal `revision` from status. Use the UUID and `--expected-revision REVISION` on subsequent changes. On `revision_conflict` or `outcome_unknown`, inspect status again before deciding what to do. A lost reply cannot confirm release.
 - After an identity mismatch or an unplug with weak device identification, verify the hardware before stopping the old session and starting a new one. Existing `run --serial` sessions keep their original behavior.
-- With a controller attached, `termshare serial grant board BRIDGE --for 120s` records a hardware grant for one live observer for 1–300 seconds. `termshare serial revoke board BRIDGE` withdraws only that grant. `termshare take board` reclaims both hardware and keyboard control. The MCP tools to exercise a hardware grant are planned for S5. Only the owner can operate the port in this build.
+- With a controller attached, `termshare serial grant board BRIDGE --for 120s` records a hardware grant for one live observer for 1–300 seconds. `termshare serial revoke board BRIDGE` withdraws only that grant. `termshare take board` reclaims both hardware and keyboard control. While authorized, the bridge can use [managed serial tools](#mcp-tool-reference) to release and reopen this device.
 
 ### Record a boot log
 
@@ -386,8 +386,7 @@ shows read-only access or the time left on a separate hardware grant.
 Use `[` or `]` to select 15, 30, 60, 120 or 300 seconds, then `g` to grant
 hardware control. Use `r` here to revoke hardware control alone. Both leave
 keyboard and read permissions unchanged. A hardware grant requires a live
-observer, an attached controller and a previously opened device. MCP port
-commands are planned for S5.
+observer, an attached controller and a previously opened device. Opening or closing the port can reset the board.
 
 The panel rechecks the device revision and permissions before submitting
 a change. Other owner clients can still change grants after the check.
@@ -512,22 +511,31 @@ from the match's `next` cursor with the outcomes relevant to that stage.
 | `wait_for` | Find a case-sensitive literal, including a prompt without a newline |
 | `wait_for_any` | Watch 1–8 literals. The first completed match wins. `matched_index` counts from zero. |
 | `wait_for_idle` | Detect a quiet interval since registration or the latest transcript bytes |
+| `serial_status` | Check the managed port, revision, readable stream start and your own hardware permission |
+| `serial_close` | Release a managed port with a hardware grant. Closing ends the keyboard turn. |
+| `serial_open` | Reopen the pinned device. Use the returned `stream_start` for boot waits. |
 | `send_input` | Type leased text. The default ending is `none`. |
 | `send_key` | Send one named key, such as `Enter` or `Tab`, during a turn |
 | `send_and_wait` | Send leased text with an explicit ending and wait for either `literals` or `idle_ms` |
 
 Waits default to five seconds and accept `timeout_ms` from 0 to 30000.
 Zero checks existing output immediately. On `timeout`, continue a read-only
-wait at `next`. On `gap`, some output was evicted. On `eof`, capture ended.
+wait at `next`. A `gap` indicates eviction or a managed port transition. On `eof`, capture ended.
 Check `incomplete` for capture failure. An `idle` result establishes only
 that no new text arrived during the interval. A quiet kernel may still be working.
 
+For port changes, use the full session ID, the current `control_id` from
+`serial_status`, its decimal revision as `expected_revision` and a fresh
+UUID as `request_id`. A duplicate ID can return a historical result.
+After a missing reply, inspect `serial_status` before acting. Never retry
+an uncertain operation automatically.
+
 ### Interpret a write result
 
-For each action use the session's current `lease_id` and `next_seq` from
+For each keyboard action use the session's current `lease_id` and `next_seq` from
 `list_sessions`. With `send_and_wait`, distinguish three results.
 
-- **`receipt`** confirms a write to the local pseudoterminal. Use the device's reply to confirm execution.
+- **`receipt`** confirms a PTY write or an acknowledged managed serial write. Use the device's reply to confirm execution.
 - **`wait`** reports what the observer saw. A timeout can follow a successful write. Resume observation at `wait.next` without resending the command.
 - **`output`** starts just before the write and can contain an echo or a fast response. Read subsequent pages at `output.next`. The match may be on a later page.
 
@@ -536,7 +544,7 @@ Inspect the device and command line. If `doctor` reports an uncertain write,
 wait for the writer to finish, then run `termshare take uart` before granting
 another turn. Never replay an uncertain command.
 
-Windows serial sessions accept MCP text endings `none` and `cr`. For Windows
+Windows PTY sessions marked `--serial` accept MCP text endings `none` and `cr`. For Windows
 Plink serial sessions, MCP `CtrlC` is also disabled. See the
 [platform checks](release-checks.md) and the
 [MCP protocol guide](https://github.com/slyshykO/termshare/blob/main/docs/mcp-v1.md)

@@ -21,7 +21,10 @@ use tokio::{
 };
 use tokio_util::{bytes::Bytes, sync::CancellationToken};
 
-use super::{Registry, respond, session::Handle};
+use super::{
+    Registry, respond,
+    session::{Handle, managed::SerialReceipt},
+};
 use crate::{
     ipc::wire::*,
     mcp::types::{ListData, Observation, ReadArgs, SendAndWaitResult},
@@ -44,6 +47,11 @@ enum Work {
 enum Query {
     Read(ReadArgs),
     Screen,
+    SerialStatus,
+    SerialChange {
+        control: uuid::Uuid,
+        receipt: Result<SerialReceipt, Rejected>,
+    },
     Wait(Observation),
     Write(Receipt),
     Combined {
@@ -64,6 +72,8 @@ async fn prepare(
         Agent::ListSessions(_) => return Ok(Work::List),
         Agent::ReadOutput(args) => &args.session_id,
         Agent::ReadScreen(args) => &args.session_id,
+        Agent::SerialStatus(args) => &args.session_id,
+        Agent::SerialOpen(args) | Agent::SerialClose(args) => &args.session_id,
         Agent::WaitFor(args) => &args.session_id,
         Agent::WaitForAny(args) => &args.session_id,
         Agent::WaitForIdle(args) => &args.session_id,
@@ -88,7 +98,14 @@ async fn prepare_query(
     grant: Grant,
     operation: Agent,
 ) -> Result<Query, Error> {
+    let open = matches!(operation, Agent::SerialOpen(_));
     Ok(match operation {
+        Agent::SerialStatus(_) => Query::SerialStatus,
+        Agent::SerialOpen(args) | Agent::SerialClose(args) => Query::SerialChange {
+            control: uuid::Uuid::parse_str(&args.control_id)
+                .map_err(|_| Error::InvalidSerialRequest)?,
+            receipt: session.agent_change(grant, args, open).await,
+        },
         Agent::ReadOutput(args) => Query::Read(args),
         Agent::ReadScreen(_) => Query::Screen,
         Agent::WaitFor(args) => {
@@ -146,6 +163,38 @@ async fn prepare_query(
     })
 }
 
+impl Query {
+    fn response(self, session: &Handle, grant: Grant) -> Result<serde_json::Value, Rejected> {
+        Ok(match self {
+            Self::SerialStatus => json!(session.agent_status(grant)?),
+            Self::SerialChange { control, receipt } => {
+                json!(session.checked_receipt(grant, control, receipt?)?)
+            }
+            Self::Read(args) => json!(session.read(grant, args)?),
+            Self::Screen => json!(session.screen(grant)?),
+            Self::Wait(wait) => json!(wait),
+            Self::Write(receipt) => json!(crate::mcp::types::Receipt::from(receipt)),
+            Self::Combined {
+                receipt,
+                wait,
+                max_bytes,
+            } => {
+                // Materialize only when ready to send, under the original read grant.
+                let read = ReadArgs {
+                    session_id: session.id.clone(),
+                    cursor: receipt.before.to_string(),
+                    max_bytes,
+                };
+                json!(SendAndWaitResult {
+                    receipt: receipt.into(),
+                    wait,
+                    output: session.read(grant, read)?
+                })
+            }
+        })
+    }
+}
+
 fn encode(id: &str, result: Outcome) -> Result<Bytes> {
     Ok(Bytes::from(serde_json::to_vec(&Reply {
         v: VERSION,
@@ -182,32 +231,16 @@ impl Work {
                 let Some(session) = weak.upgrade() else {
                     return encode(id, Error::NotFound.into());
                 };
-                let result = query.and_then(|query| match query {
-                    Query::Read(args) => session.read(grant, args).map(|page| json!(page)),
-                    Query::Screen => session.screen(grant).map(|screen| json!(screen)),
-                    Query::Wait(wait) => Ok(json!(wait)),
-                    Query::Write(receipt) => Ok(json!(crate::mcp::types::Receipt::from(receipt))),
-                    Query::Combined {
-                        receipt,
-                        wait,
-                        max_bytes,
-                    } => {
-                        // Materialize only when ready to send, under the original read grant.
-                        let read = ReadArgs {
-                            session_id: session.id.clone(),
-                            cursor: receipt.before.to_string(),
-                            max_bytes,
-                        };
-                        session.read(grant, read).map(|output| {
-                            json!(SendAndWaitResult {
-                                receipt: receipt.into(),
-                                wait,
-                                output
-                            })
-                        })
-                    }
-                });
-                let bytes = encode(id, result.map(Outcome::Ok).unwrap_or_else(Outcome::from))?;
+                let result = query
+                    .map_err(Rejected::from)
+                    .and_then(|query| query.response(&session, grant));
+                let bytes = encode(
+                    id,
+                    match result {
+                        Ok(value) => Outcome::Ok(value),
+                        Err(Rejected { code, message }) => Outcome::Error { code, message },
+                    },
+                )?;
                 // Check after potentially expensive grid rendering and JSON encoding.
                 // No lock is held during the actual IPC write.
                 if session.grant(bridge) != Ok(grant) {
@@ -228,7 +261,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     respond(
         &mut io,
         hello,
-        Ok(json!({"bridge_id":bridge.0.to_string(),"max_frame":MAX_FRAME, "extended_waits":true})),
+        Ok(json!({"bridge_id":bridge.0.to_string(),"max_frame":MAX_FRAME, "extended_waits":true,"serial_control_v1":true})),
     )
     .await?;
     io.codec_mut().set_max_frame_length(MAX_FRAME);

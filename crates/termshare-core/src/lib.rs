@@ -115,6 +115,14 @@ pub enum Error {
     WriteDenied,
     #[error("serial control requires a live observation grant and an attached controller")]
     ControlDenied,
+    #[error("serial control has expired")]
+    ControlExpired,
+    #[error("expected canonical UUIDs, a non-nil request ID and a decimal revision")]
+    InvalidSerialRequest,
+    #[error("the serial port is closed")]
+    PortClosed,
+    #[error("the serial port changed or is changing")]
+    PortChanged,
     #[error("serial control must last between 1 and 300 seconds")]
     InvalidSerialDuration,
     #[error("another bridge holds input")]

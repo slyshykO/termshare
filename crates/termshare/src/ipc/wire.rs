@@ -16,8 +16,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use crate::mcp::types::{
-    KeyArgs, ListArgs, ReadArgs, ScreenArgs, SendAndWaitArgs, TextArgs, WaitAnyArgs, WaitArgs,
-    WaitIdleArgs,
+    KeyArgs, ListArgs, ReadArgs, ScreenArgs, SendAndWaitArgs, SerialArgs, SerialChangeArgs,
+    TextArgs, WaitAnyArgs, WaitArgs, WaitIdleArgs,
 };
 
 pub const VERSION: u8 = 1;
@@ -123,13 +123,27 @@ pub enum Agent {
     SendAndWait(SendAndWaitArgs),
     SendInput(TextArgs),
     SendKey(KeyArgs),
+    SerialStatus(SerialArgs),
+    SerialOpen(SerialChangeArgs),
+    SerialClose(SerialChangeArgs),
 }
 
 impl Agent {
     pub fn is_write(&self) -> bool {
         matches!(
             self,
-            Self::SendInput(_) | Self::SendKey(_) | Self::SendAndWait(_)
+            Self::SendInput(_)
+                | Self::SendKey(_)
+                | Self::SendAndWait(_)
+                | Self::SerialOpen(_)
+                | Self::SerialClose(_)
+        )
+    }
+
+    pub fn needs_serial_control(&self) -> bool {
+        matches!(
+            self,
+            Self::SerialStatus(_) | Self::SerialClose(_) | Self::SerialOpen(_)
         )
     }
 
@@ -208,6 +222,17 @@ impl Agent {
                 &args.session_id
             }
             Self::ReadScreen(args) => &args.session_id,
+            Self::SerialStatus(args) => &args.session_id,
+            Self::SerialOpen(args) | Self::SerialClose(args) => {
+                if !valid_id(&args.control_id)
+                    || !valid_id(&args.request_id)
+                    || args.request_id == uuid::Uuid::nil().to_string()
+                    || args.expected_revision.parse::<Offset>().is_err()
+                {
+                    return Err(Error::InvalidSerialRequest);
+                }
+                &args.session_id
+            }
             Self::WaitFor(args) => {
                 args.cursor.parse::<Offset>()?;
                 if !(1..=MAX_LITERAL).contains(&args.literal.len()) {
@@ -226,8 +251,19 @@ impl Agent {
 
 impl From<Error> for Outcome {
     fn from(error: Error) -> Self {
+        let Rejected { code, message } = error.into();
+        Self::Error { code, message }
+    }
+}
+
+impl From<Error> for Rejected {
+    fn from(error: Error) -> Self {
         let code = match error {
             Error::NotFound => "not_found",
+            Error::ControlDenied => "control_denied",
+            Error::ControlExpired => "control_expired",
+            Error::PortClosed => "port_closed",
+            Error::PortChanged => "port_changed",
             Error::ScreenDenied => "screen_denied",
             Error::BadCursor => "bad_cursor",
             Error::CursorAhead => "cursor_ahead",
@@ -241,7 +277,7 @@ impl From<Error> for Outcome {
             Error::OutcomeUnknown => "outcome_unknown",
             _ => "invalid_argument",
         };
-        Self::Error {
+        Self {
             code: code.into(),
             message: error.to_string(),
         }
@@ -395,8 +431,8 @@ pub struct SerialGrant {
     pub remaining_ms: u64,
 }
 
-/// A definitive owner rejection, distinct from losing the IPC reply.
-#[derive(Debug, Serialize)]
+/// A definitive rejection, distinct from losing the IPC reply.
+#[derive(Clone, Debug, Serialize)]
 pub struct Rejected {
     pub code: String,
     pub message: String,

@@ -19,8 +19,17 @@ mod board;
 mod bringup;
 #[path = "common/client.rs"]
 mod client;
+#[cfg(target_os = "linux")]
+#[path = "common/helper.rs"]
+mod helper;
 #[path = "mcp/manager.rs"]
 mod manager;
+#[cfg(target_os = "linux")]
+#[path = "../../termshare-serial/tests/common/mod.rs"]
+mod pty;
+#[cfg(target_os = "linux")]
+#[path = "mcp/serial.rs"]
+mod serial;
 
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
@@ -177,10 +186,14 @@ impl Bridge {
             assert_eq!(result["ttlMs"], 0);
         }
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 12);
+        let mut mutations = 0;
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
-            let write = matches!(name, "send_input" | "send_key" | "send_and_wait");
+            let write = matches!(
+                name,
+                "send_input" | "send_key" | "send_and_wait" | "serial_close" | "serial_open"
+            );
             assert!(
                 write
                     || [
@@ -189,12 +202,14 @@ impl Bridge {
                         "read_output",
                         "wait_for",
                         "wait_for_any",
-                        "wait_for_idle"
+                        "wait_for_idle",
+                        "serial_status"
                     ]
                     .contains(&name)
             );
             assert_eq!(tool["annotations"]["readOnlyHint"], !write);
             if write {
+                mutations += 1;
                 assert_eq!(tool["annotations"]["idempotentHint"], false);
                 assert_eq!(tool["annotations"]["destructiveHint"], true);
                 assert_eq!(tool["annotations"]["openWorldHint"], true);
@@ -202,6 +217,19 @@ impl Bridge {
             let input = &tool["inputSchema"];
             assert_eq!(input["type"], "object");
             assert_eq!(input["additionalProperties"], false);
+            if name == "serial_close" || name == "serial_open" {
+                let valid = jsonschema::validator_for(input).unwrap();
+                let mut sample = json!({"session_id":uuid::Uuid::new_v4(),"control_id":uuid::Uuid::new_v4(),
+                    "request_id":uuid::Uuid::new_v4(),"expected_revision":"12"});
+                assert!(valid.is_valid(&sample), "{input}");
+                sample["port"] = json!("COM5");
+                assert!(!valid.is_valid(&sample));
+                sample.as_object_mut().unwrap().remove("port");
+                for bad in [json!("01"), json!(-1), json!("+5")] {
+                    sample["expected_revision"] = bad;
+                    assert!(!valid.is_valid(&sample));
+                }
+            }
             if name == "send_input" {
                 assert_eq!(input["properties"]["ending"]["default"], "none");
                 let valid = jsonschema::validator_for(input).unwrap();
@@ -235,6 +263,8 @@ impl Bridge {
             assert!(!validator.is_valid(&json!({})));
             bridge.validators.insert(name.into(), validator);
         }
+        assert_eq!(mutations, 5);
+        assert_eq!(bridge.validators.len(), 12);
         bridge
     }
 
@@ -412,6 +442,14 @@ fn main() {
     );
     rt.ok(&["share", "uart", &aid[..8]]);
     assert_eq!(rt.info()["shared"], true);
+    assert_eq!(
+        a.call("serial_status", json!({"session_id":id}))["error"]["code"],
+        "not_managed_serial"
+    );
+    assert_eq!(
+        b.call("serial_status", json!({"session_id":id}))["error"]["code"],
+        "not_found"
+    );
     let visible = a.list();
     let session = &visible["sessions"][0];
     assert_eq!(session["session_id"], id);
@@ -575,6 +613,8 @@ fn main() {
     manager::check().unwrap();
     check_input(&rt);
     bringup::check(&rt);
+    #[cfg(target_os = "linux")]
+    serial::check();
     println!(
         "MCP checks passed with two isolated clients, bridge restarts and simulated board output"
     );

@@ -14,8 +14,7 @@ Both endpoint records carry a numeric `protocol` field. An absent field means th
 ## Managed serial owner operations
 
 Probe the owner `ping` response for `"serial_control_v1":true` before using this extension.
-A missing flag means `unsupported_operation`. The agent endpoint does not accept
-these requests. A generic session with `serial:true` has no port controls.
+A missing flag means `unsupported_operation`. The agent endpoint uses separate, grant-scoped arguments and results. A generic session with `serial:true` has no port controls.
 
 | Owner operation | Arguments and result |
 | --- | --- |
@@ -39,11 +38,13 @@ revocation or replacement of observation, controller or bridge loss, stop or
 device identity mismatch. Keyboard turns end on close. Closing, disconnecting
 and reopening interrupt waits with `gap` and a resumable cursor. Managed write
 receipts count device bytes after CR translation and require acknowledgement
-from the helper. The existing list, info and MCP schemas stay unchanged.
+from the helper. The existing list, info and original nine MCP schemas stay unchanged.
 
 ## Agent connection
 
-An agent sends its display label with `hello` and receives a fresh `bridge_id`. The daemon binds this UUID to the connection. In addition to `ping` it accepts [six observation and three leased input operations](mcp-v1.md) and `cancel {request_id}` for this connection only. Use full session UUIDs. Requests can complete out of order. Match replies to the request ID. Each bridge can have 16 in-flight calls, including up to four waits. Excess work returns `busy`. A full reply queue or stalled write disconnects the bridge.
+An agent sends its display label with `hello` and receives a fresh `bridge_id`. The daemon binds this UUID to the connection. In addition to `ping` it accepts [seven observation, three leased input and two serial control operations](mcp-v1.md) and `cancel {request_id}` for this connection only. Use full session UUIDs. Requests can complete out of order. Match replies to the request ID. Each bridge can have 16 in-flight calls, including up to four waits. Excess work returns `busy`. A full reply queue or stalled write disconnects the bridge.
+
+The agent hello advertises `"serial_control_v1":true` independently of extended waits. If absent or false, the bridge keeps all three serial tools discoverable and returns `unsupported_operation` locally. The [serial contract](mcp-v1.md#managed-serial-ports) uses full UUIDs and decimal revision strings. A serial mutation's `request_id` identifies an intent within a session and control grant. The IPC frame ID used for cancellation is separate. Both changes count against the normal call limit and follow write cancellation rules. They consume no keyboard sequences.
 
 The agent hello reply advertises `"extended_waits":true`. If the flag is missing or false, the bridge returns `unsupported_operation` locally for `wait_for_any`, `wait_for_idle` and `send_and_wait`. It never translates a combined call into a separate write. The original six operations remain available.
 

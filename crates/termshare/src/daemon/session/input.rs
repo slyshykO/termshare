@@ -330,7 +330,7 @@ impl WriteAction {
                 let _ = done.send(Err(anyhow::anyhow!(BLOCKED)));
             }
             Self::Agent { done, .. } => {
-                let _ = done.send(Err(Error::LeaseExpired));
+                let _ = done.send(Err(Error::PortChanged));
             }
             Self::Reply(_) => {}
         }
@@ -445,6 +445,15 @@ impl Command {
     }
 
     fn check(&self, data: &Data) -> Result<Option<Receipt>, Error> {
+        if let Some(port) = &data.port {
+            use termshare_serial_protocol::State;
+            data.core.authorize(self.grant)?;
+            match port.state {
+                State::Closed => return Err(Error::PortClosed),
+                State::Open => {}
+                _ => return Err(Error::PortChanged),
+            }
+        }
         let cached = data
             .core
             .check_write(self.grant, self.lease, self.seq, &self.payload)?;

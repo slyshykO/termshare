@@ -358,3 +358,73 @@ pub fn output_schema<T: JsonSchema>() -> Arc<JsonObject> {
     });
     Arc::new(schema.as_object().unwrap().clone())
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SerialArgs {
+    #[schemars(schema_with = "id")]
+    pub session_id: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SerialChangeArgs {
+    #[schemars(schema_with = "id")]
+    pub session_id: String,
+    #[schemars(schema_with = "id")]
+    pub control_id: String,
+    #[schemars(schema_with = "id")]
+    pub request_id: String,
+    #[schemars(schema_with = "offset")]
+    pub expected_revision: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HardwareControl {
+    #[schemars(schema_with = "id")]
+    pub control_id: String,
+    #[schemars(range(min = 0, max = 300000))]
+    pub remaining_ms: u64,
+}
+
+// Intentionally independent of the owner view, which contains device identifiers.
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortStatus {
+    #[schemars(with = "String", extend("enum" = ["closed","opening","open","closing","disconnected","unknown"]))]
+    pub state: termshare_serial_protocol::State,
+    #[schemars(schema_with = "offset")]
+    pub revision: String,
+    #[schemars(schema_with = "offset")]
+    pub stream_start: String,
+    pub input_available: bool,
+    pub uncertain_write: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "HardwareControl", default)]
+    pub control: Option<HardwareControl>,
+}
+
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Opened {
+    #[schemars(extend("enum" = ["open"]))]
+    pub state: &'static str,
+    #[schemars(schema_with = "offset")]
+    pub revision: String,
+    #[schemars(schema_with = "offset")]
+    pub stream_start: String,
+    pub changed: bool,
+    pub uncertain_write: bool,
+}
+
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Closed {
+    #[schemars(extend("enum" = ["closed"]))]
+    pub state: &'static str,
+    #[schemars(schema_with = "offset")]
+    pub revision: String,
+    pub changed: bool,
+    pub uncertain_write: bool,
+}

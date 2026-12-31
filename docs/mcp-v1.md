@@ -24,6 +24,7 @@ Run `termshare doctor [SESSION] [--json]` as the owner to check daemon reachabil
 | `wait_for` | `session_id`, `cursor`, `literal`, optional `timeout_ms` | Searches existing and future text for a case-sensitive literal of 1–512 UTF-8 bytes, including prompts without newlines. Default 5000 ms, maximum 30000 ms, zero polls. |
 | `wait_for_any` | `session_id`, `cursor`, `literals`, optional `timeout_ms` | Searches for 1–8 case-sensitive literals of 1–512 UTF-8 bytes each. The first completed match wins. Ties favor the lowest zero-based `matched_index`. |
 | `wait_for_idle` | `session_id`, `cursor`, `idle_ms`, optional `timeout_ms` | Waits for 1–30000 ms without new transcript bytes. Returns `idle`, `timeout`, `gap` or `eof`. |
+| `serial_status` | `session_id` | Read the [managed port state and your own control grant](#managed-serial-ports). |
 | `read_screen` | `session_id` | Requires `--screen`. Returns the last complete rows within 32 KiB. A truncated screen keeps the original grid dimensions and zero-based cursor coordinates. |
 
 Use decimal strings for absolute UTF-8 byte offsets. Each call has its own cursor. For example, if the visible range starts at `"120"`, a wait can use
@@ -32,7 +33,7 @@ Use decimal strings for absolute UTF-8 byte offsets. Each call has its own curso
 {"session_id":"6ba1409e-9531-4486-a714-594d8dff5fe3","cursor":"120","literal":"ready>","timeout_ms":5000}
 ```
 
-On `matched`, `next` follows the first match. On `timeout` it preserves a potential partial match. On `gap` it points to the earliest retained text. On `eof` the final output has been scanned. Use the original cursor with `read_output` to inspect the surrounding text. The `incomplete` flag reports a capture failure.
+On `matched`, `next` follows the first match. On `timeout` it preserves a potential partial match. On `gap` it points to a resumable position after eviction or a managed stream change. On `eof` the final output has been scanned. Use the original cursor with `read_output` to inspect the surrounding text. The `incomplete` flag reports a capture failure.
 
 ### Watch a boot
 
@@ -46,9 +47,47 @@ A `matched_index` of 1 means `Kernel panic` completed first. Only a match includ
 
 For a quiet board, call `wait_for_idle` with the same session and cursor and an `idle_ms` value such as 2000. Silence starts at registration or the last new transcript bytes, whichever is later. A resize or lease change leaves the clock alone. Once caught up, idle wins a tie with timeout. Silence alone cannot establish a successful boot or a hang.
 
-All waits default to 5000 ms and accept `timeout_ms` from 0 to 30000. Each bridge can have 16 calls in progress, including up to four waits. The three new tools require a daemon that advertises [extended waits](ipc-v1.md#agent-connection). With an older daemon they return `unsupported_operation` before sending input.
+All waits default to 5000 ms and accept `timeout_ms` from 0 to 30000. Each bridge can have 16 calls in progress, including up to four waits. `wait_for_any`, `wait_for_idle` and `send_and_wait` require a daemon that advertises [extended waits](ipc-v1.md#agent-connection). With an older daemon they return `unsupported_operation` before sending input.
 
 Results carry the same JSON in text and `structuredContent`, either `{"data": ...}` or `{"error":{"code":"...","message":"..."}}` with `isError` set. Unknown and private sessions both return `not_found`. The catalog remains available when the daemon is down. On `daemon_unavailable`, start the daemon and repeat the grant procedure. No tool can create a session, grant permissions or stop a child.
+
+## Managed serial ports
+
+Use `termshare serial start` with the matching helper. The `--serial` flag on a PTY does not grant access to a device. Opening or closing a port can change DTR or RTS and reset the board. A hardware grant allows the bridge to interrupt output and end a keyboard turn.
+
+The owner shares the session, keeps a controller attached and grants one bridge hardware control for 1–300 seconds. Use the full bridge UUID from `list_sessions`. The device must have opened successfully at least once.
+
+```sh
+termshare share board BRIDGE_ID
+termshare serial grant board BRIDGE_ID --for 120s
+```
+
+1. Call `serial_status` with the full `session_id`. Every observer can see the port `state`, decimal `revision`, `stream_start`, `uncertain_write` and whether their own keyboard turn allows input (`input_available`). Only the hardware grant holder receives `control` with `control_id` and `remaining_ms`. Device paths, settings, hardware identifiers and other bridges' credentials stay private.
+2. Call `serial_close` with the current revision and grant. Generate a fresh request UUID for this intent. For example, the arguments could be
+
+   ```json
+   {"session_id":"53cdfab5-469f-47a1-b74a-bc13777702bc","control_id":"c1653b12-d6f0-48e6-a711-17366dbbf372","request_id":"19cad565-f1b7-4b5e-9f69-123456789abc","expected_revision":"12"}
+   ```
+
+3. Check the receipt for `state`, `revision`, `changed` and `uncertain_write`. Wait for confirmed release before using an independent tool. An ordinary close ends the keyboard turn and preserves observation and hardware control. Output while closed is lost. The bridge cannot run a programmer through these tools.
+4. Once the other program releases the port, refresh `serial_status`. If authorized, call `serial_open` with the same four fields, a new request UUID and the latest revision. Only the pinned device can open. The receipt also includes `stream_start`. Use it immediately as the cursor for a boot wait. Offsets respect the current readable floor. Reopening never grants input.
+
+The hardware grant does not renew on use. A different bridge holding the keyboard blocks port changes. Use `termshare serial revoke board BRIDGE_ID` to withdraw hardware control alone. Owner takeover reclaims both controls. Replacing or revoking observation, losing the bridge or controller, stopping the session or encountering an identity mismatch ends hardware control. Expiry leaves the port as it is. A previously dispatched operation can finish after revocation.
+
+### Serial retries and errors
+
+Each hardware grant accepts up to 64 distinct intents, including successful no-ops. The daemon checks a known request ID before the current revision. An exact duplicate returns the recorded result or `in_progress`. A cached result describes the original action. Query status for the current state. On cancellation, timeout, a lost reply or `outcome_unknown`, inspect status and consult the owner. Never generate a new request ID to repeat an uncertain operation automatically.
+
+| Error | Meaning and recovery |
+| --- | --- |
+| `unsupported_operation`, `not_managed_serial`, `not_found` | The daemon lacks the capability, the visible session uses a PTY, or the UUID is unknown or unshared. |
+| `control_denied`, `control_expired` | Check `serial_status` and ask the owner for a new grant if necessary. |
+| `busy`, `in_progress` | Another operation or keyboard holder blocks the change, or the same request is pending. |
+| `revision_conflict`, `request_conflict` | A new intent used a stale revision, or an existing ID was reused with a different action or revision. |
+| `rate_limited` | The grant is full. Existing receipts remain protected. |
+| `port_closed`, `port_changed` | Input is unavailable. Inspect the port and request a fresh keyboard turn after reopening. |
+| `port_busy`, `device_missing`, `permission_denied`, `open_failed` | Have the owner check exclusive access, connection and OS permissions. |
+| `identity_mismatch` | Have the owner verify the adapter and start a new session for a replacement device. |
 
 ## Controlled input
 
@@ -68,7 +107,7 @@ For example, at an authorized shell prompt the client could call `send_input` wi
 {"session_id":"53cdfab5-469f-47a1-b74a-bc13777702bc","lease_id":"9c372c05-0846-45bc-9da4-f60b03d6a8ab","seq":1,"text":"echo ready","ending":"cr"}
 ```
 
-A successful receipt such as `{"data":{"seq":1,"written_bytes":11,"before":"500"}}` confirms all bytes reached the PTY writer. Use `before` with `wait_for` or `read_output` to inspect fast replies. Device delivery and command execution need independent confirmation.
+A successful receipt such as `{"data":{"seq":1,"written_bytes":11,"before":"500"}}` confirms the PTY write or the managed helper’s acknowledged device write. Use `before` with `wait_for` or `read_output` to inspect fast replies. Device delivery and command execution need independent confirmation.
 
 - Wait for a receipt before starting another action. An identical retry of the latest sequence on a valid lease returns the same receipt or `in_progress`. A different payload, a skipped number or an older sequence returns `sequence_conflict`.
 - On `busy`, inspect outstanding work. On `write_denied` or `lease_expired`, refresh the list and contact the owner. Never guess a sequence to repeat an uncertain command.
@@ -85,8 +124,8 @@ At an authorized U-Boot prompt, a `send_and_wait` call might look like this. Sub
 
 The result contains three fields under `data`.
 
-- `receipt` confirms the PTY write. Its `before` cursor includes fast replies and may also include an echo or unrelated output.
-- `wait` gives the observation status and `next` cursor. A timeout preserves the receipt. Continue with a read-only wait at `wait.next`.
+- `receipt` confirms the PTY or managed serial write. Its `before` cursor includes fast replies and may also include an echo or unrelated output.
+- `wait` gives the observation status and `next` cursor. A timeout preserves the receipt. A managed port transition interrupts pending waits with `gap` and a resumable cursor, preserving any completed write receipt. Continue with a read-only wait at `wait.next`.
 - `output` is the first `read_output` page from `before`, using the same page limits. Check `dropped` and follow `output.next` for further pages. The match may lie beyond the first page.
 
 The wait starts after the write. Changing the wait condition on an otherwise valid duplicate can repeat observation from the original receipt. The daemon deduplicates the text and ending across `send_input` and `send_and_wait`. Lease expiry or takeover allows an existing wait to finish while the original read grant remains valid. Revoking or replacing that grant suppresses pending results. A missing result cannot tell you whether the action ran.

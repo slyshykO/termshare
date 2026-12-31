@@ -329,3 +329,205 @@ async fn cancelled_close_still_commits_and_flushes_partial_utf8() {
     session.request_stop();
     session.wait().await.unwrap();
 }
+
+use crate::mcp::types::SerialChangeArgs;
+
+fn hardware(session: &Handle) -> (Grant, SerialChangeArgs) {
+    let bridge = BridgeId::random();
+    session.share(bridge, Default::default()).unwrap();
+    let status = session
+        .serial_access(bridge, 2, Some(Duration::from_secs(60)))
+        .unwrap();
+    (
+        session.grant(bridge).unwrap(),
+        SerialChangeArgs {
+            session_id: session.id.clone(),
+            control_id: status.control.unwrap().control_id,
+            request_id: Uuid::new_v4().to_string(),
+            expected_revision: "2".into(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn recheck_hardware_rights_when_driver_dequeues() {
+    for reason in [
+        "revoke",
+        "take",
+        "replace",
+        "other keyboard",
+        "controller loss",
+        "cancel",
+    ] {
+        let mut peer = Peer::open().await;
+        let session = peer.session.clone();
+        let controller = session.attach(false).unwrap();
+        let (grant, args) = hardware(&session);
+        // Current-thread runtime. Enqueue the request without polling the driver.
+        let mut close = Box::pin(session.agent_change(grant, args.clone(), false));
+        assert!(futures_util::poll!(&mut close).is_pending());
+        let expected = match reason {
+            "revoke" => {
+                session.serial_access(grant.bridge(), 2, None).unwrap();
+                "control_denied"
+            }
+            "take" => {
+                session.take();
+                "control_denied"
+            }
+            "replace" => {
+                session.share(grant.bridge(), Default::default()).unwrap();
+                "not_found"
+            }
+            "other keyboard" => {
+                peer.lease();
+                "busy"
+            }
+            "controller loss" => {
+                drop(controller);
+                "control_denied"
+            }
+            "cancel" => {
+                drop(close);
+                timeout(Duration::from_secs(1), async {
+                    while session
+                        .agent_change(grant, args.clone(), false)
+                        .await
+                        .err()
+                        .unwrap()
+                        .code
+                        == "in_progress"
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                close = Box::pin(session.agent_change(grant, args, false));
+                "outcome_unknown"
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(close.await.err().unwrap().code, expected, "{reason}");
+        assert_eq!(session.serial_status().unwrap().revision, 2);
+        assert!(
+            timeout(
+                Duration::from_millis(30),
+                Frame::<Request>::receive(&mut peer.pipe)
+            )
+            .await
+            .is_err()
+        );
+        session.request_stop();
+        session.wait().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn lost_caller_after_dispatch_preserves_exactly_one_receipt() {
+    let mut peer = Peer::open().await;
+    let session = peer.session.clone();
+    let _controller = session.attach(false).unwrap();
+    let (grant, args) = hardware(&session);
+    let mut close = Box::pin(session.agent_change(grant, args.clone(), false));
+    assert!(futures_util::poll!(&mut close).is_pending());
+    let Request::Close { op_id, epoch } = peer.next().await.header else {
+        panic!()
+    };
+    drop(close);
+    let retry = || session.agent_change(grant, args.clone(), false);
+    assert_eq!(retry().await.err().unwrap().code, "in_progress");
+    assert_eq!(session.agent_status(grant).unwrap().state, State::Closing);
+    let input = Agent::SendInput(TextArgs {
+        session_id: session.id.clone(),
+        lease_id: Uuid::new_v4().to_string(),
+        seq: 1,
+        text: "x".into(),
+        ending: Ending::None,
+    });
+    assert_eq!(session.write(grant, input).await, Err(Error::PortChanged));
+    peer.reply(Event::Closed { op_id, epoch }).await;
+    let receipt = timeout(Duration::from_secs(2), async {
+        loop {
+            match retry().await {
+                Ok(receipt) => break serde_json::json!(receipt),
+                Err(e) => assert_eq!(e.code, "in_progress"),
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(receipt["revision"], "4");
+    assert_eq!(receipt["changed"], true);
+    peer.reopen(2).await;
+    assert_eq!(serde_json::json!(retry().await.unwrap()), receipt);
+    assert_eq!(session.serial_status().unwrap().revision, 6);
+    session.request_stop();
+    session.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_open_errors_are_terminal_and_never_replayed() {
+    let mut peer = Peer::open().await;
+    let session = peer.session.clone();
+    let _controller = session.attach(false).unwrap();
+    let (grant, mut args) = hardware(&session);
+    let mut close = Box::pin(session.agent_change(grant, args.clone(), false));
+    assert!(futures_util::poll!(&mut close).is_pending());
+    let Request::Close { op_id, epoch } = peer.next().await.header else {
+        panic!()
+    };
+    peer.reply(Event::Closed { op_id, epoch }).await;
+    close.await.unwrap();
+    for code in [
+        Code::DeviceMissing,
+        Code::PermissionDenied,
+        Code::PortBusy,
+        Code::IdentityMismatch,
+    ] {
+        let before = session.serial_status().unwrap().revision;
+        args.request_id = Uuid::new_v4().to_string();
+        args.expected_revision = before.to_string();
+        let open = || session.agent_change(grant, args.clone(), true);
+        let mut attempt = Box::pin(open());
+        assert!(futures_util::poll!(&mut attempt).is_pending());
+        let Request::Open { op_id, epoch } = peer.next().await.header else {
+            panic!()
+        };
+        peer.reply(Event::Error {
+            failed: Failed::Operation { op_id },
+            epoch,
+            state: State::Closed,
+            code,
+        })
+        .await;
+        let error = attempt.await.err().unwrap();
+        assert_eq!(serde_json::json!(code), error.code);
+        let retry = open().await.err().unwrap();
+        if code == Code::IdentityMismatch {
+            assert_eq!(retry.code, "control_denied");
+            assert!(session.agent_status(grant).unwrap().control.is_none());
+        } else {
+            assert_eq!(retry.code, error.code);
+        }
+        assert_eq!(session.serial_status().unwrap().revision, before + 2);
+    }
+    session.request_stop();
+    session.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_agent_ack_never_confirms_a_close() {
+    let mut peer = Peer::open().await;
+    let session = peer.session.clone();
+    let _controller = session.attach(false).unwrap();
+    let (grant, args) = hardware(&session);
+    let mut close = Box::pin(session.agent_change(grant, args, false));
+    assert!(futures_util::poll!(&mut close).is_pending());
+    assert!(matches!(peer.next().await.header, Request::Close { .. }));
+    drop(peer.tx);
+    assert_eq!(close.await.err().unwrap().code, "outcome_unknown");
+    session.wait().await.unwrap();
+    assert_eq!(session.serial_status().unwrap().state, State::Unknown);
+}

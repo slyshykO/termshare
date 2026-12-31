@@ -40,10 +40,10 @@ impl Client {
         if let Some(tx) = current.as_ref().filter(|tx| !tx.is_closed()) {
             return Ok(tx.clone());
         }
-        let (io, extended_waits) = timeout(HELLO_TIMEOUT, connect_agent(&self.label)).await??;
+        let (io, capabilities) = timeout(HELLO_TIMEOUT, connect_agent(&self.label)).await??;
         let (tx, rx) = mpsc::channel(MAX_CALLS);
         tokio::spawn(async move {
-            let _ = run(io, rx, extended_waits).await;
+            let _ = run(io, rx, capabilities).await;
         });
         *current = Some(tx.clone());
         Ok(tx)
@@ -78,7 +78,14 @@ impl Client {
     }
 }
 
-async fn connect_agent(label: &str) -> Result<(Connection<platform::Client>, bool)> {
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Capabilities {
+    extended_waits: bool,
+    serial_control_v1: bool,
+}
+
+async fn connect_agent(label: &str) -> Result<(Connection<platform::Client>, Capabilities)> {
     let dir = runtime_dir()?;
     let record = read_record(&dir, Endpoint::Agent)?;
     let mut io = connect(platform::open(&dir, &record, Endpoint::Agent).await?);
@@ -95,21 +102,21 @@ async fn connect_agent(label: &str) -> Result<(Connection<platform::Client>, boo
     )
     .await?;
     let reply: Reply = receive(&mut io).await?;
+    let Outcome::Ok(hello) = reply.result else {
+        anyhow::bail!("agent greeting rejected");
+    };
     ensure!(
-        reply.v == VERSION
-            && reply.id == "hello"
-            && matches!(&reply.result, Outcome::Ok(v) if v["bridge_id"].is_string()),
+        reply.v == VERSION && reply.id == "hello" && hello["bridge_id"].is_string(),
         "unexpected agent greeting"
     );
     io.codec_mut().set_max_frame_length(MAX_FRAME);
-    let extended_waits = matches!(reply.result, Outcome::Ok(v) if v["extended_waits"] == true);
-    Ok((io, extended_waits))
+    Ok((io, serde_json::from_value(hello)?))
 }
 
 async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut io: Connection<S>,
     mut calls: mpsc::Receiver<Call>,
-    extended_waits: bool,
+    capabilities: Capabilities,
 ) -> Result<()> {
     let mut next = 0u64;
     let mut pending = HashMap::<String, oneshot::Sender<Outcome>>::new();
@@ -134,7 +141,14 @@ async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             call = calls.recv() => {
                 let Some(Call {operation,cancel,reply}) = call else {return Ok(())};
                 if cancel.is_cancelled() { continue; }
-                if !extended_waits && operation.needs_extended_waits() {
+                if !capabilities.serial_control_v1 && operation.needs_serial_control() {
+                    let _ = reply.send(Outcome::Error {
+                        code: "unsupported_operation".into(),
+                        message: "Upgrade the daemon for managed serial operations.".into(),
+                    });
+                    continue;
+                }
+                if !capabilities.extended_waits && operation.needs_extended_waits() {
                     let _ = reply.send(Outcome::Error {
                         code: "unsupported_operation".into(),
                         message: "Upgrade the daemon for extended waits. No input was sent.".into(),
@@ -173,7 +187,14 @@ async fn disconnect_fails_inflight_calls_without_replaying() {
         label: "test".into(),
         connection: Mutex::new(Some(tx)),
     };
-    let task = tokio::spawn(run(connect(stream), rx, true));
+    let task = tokio::spawn(run(
+        connect(stream),
+        rx,
+        Capabilities {
+            extended_waits: true,
+            serial_control_v1: true,
+        },
+    ));
     let mut io = connect(server);
     let calls = async {
         use crate::mcp::types::{KeyArgs, NamedKey};
@@ -209,7 +230,7 @@ async fn older_daemon_never_receives_a_combined_write_or_fallback() {
         label: "test".into(),
         connection: Mutex::new(Some(tx)),
     };
-    let task = tokio::spawn(run(connect(stream), rx, false));
+    let task = tokio::spawn(run(connect(stream), rx, Capabilities::default()));
     let args = serde_json::from_value(serde_json::json!({
         "session_id":uuid::Uuid::new_v4().to_string(),
         "lease_id":uuid::Uuid::new_v4().to_string(),
@@ -218,6 +239,23 @@ async fn older_daemon_never_receives_a_combined_write_or_fallback() {
     .unwrap();
     let reply = client.call(Agent::SendAndWait(args)).await;
     assert!(matches!(reply, Outcome::Error {code, ..} if code == "unsupported_operation"));
+    let id = uuid::Uuid::new_v4().to_string();
+    let change = || {
+        serde_json::from_value(serde_json::json!({
+        "session_id":id,"control_id":uuid::Uuid::new_v4(),"request_id":uuid::Uuid::new_v4(),"expected_revision":"1"
+    })).unwrap()
+    };
+    for operation in [
+        Agent::SerialStatus(crate::mcp::types::SerialArgs {
+            session_id: id.clone(),
+        }),
+        Agent::SerialClose(change()),
+        Agent::SerialOpen(change()),
+    ] {
+        assert!(
+            matches!(client.call(operation).await, Outcome::Error {code,..} if code == "unsupported_operation")
+        );
+    }
     drop(client);
     task.await.unwrap().unwrap();
     use tokio::io::AsyncReadExt;

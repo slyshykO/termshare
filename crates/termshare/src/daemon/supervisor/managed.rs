@@ -29,9 +29,9 @@ pub struct Control {
     pub settings: Settings,
 }
 
-pub struct Change {
-    pub open: bool,
-    pub done: Reply,
+pub enum Change {
+    Owner { open: bool, done: Reply },
+    Agent(Box<crate::daemon::session::managed::Queued>),
 }
 
 pub struct Update {
@@ -292,8 +292,17 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     }
 
     async fn change(&mut self, change: Change) -> Result<()> {
+        let (open, done) = match change {
+            Change::Owner { open, done } => (open, done),
+            Change::Agent(queued) => {
+                let Some(dispatch) = queued.dispatch() else {
+                    return Ok(());
+                };
+                dispatch
+            }
+        };
         let op_id = self.next_id()?;
-        let request = if change.open {
+        let request = if open {
             ensure!(!self.open, "already open");
             self.epoch = self
                 .epoch
@@ -309,18 +318,16 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 epoch: self.epoch,
             }
         };
-        let done = Some(change.done);
+        let done = Some(done);
         match self.request(request).await? {
             Event::Opened {
                 op_id: id,
                 epoch,
                 identity,
-            } if change.open && id == op_id && epoch == self.epoch => {
+            } if open && id == op_id && epoch == self.epoch => {
                 self.publish(State::Open, Some(identity), None, done).await
             }
-            Event::Closed { op_id: id, epoch }
-                if !change.open && id == op_id && epoch == self.epoch =>
-            {
+            Event::Closed { op_id: id, epoch } if !open && id == op_id && epoch == self.epoch => {
                 self.publish(State::Closed, None, None, done).await
             }
             Event::Error {
@@ -328,7 +335,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 epoch,
                 state: state @ (State::Closed | State::Disconnected),
                 code,
-            } if change.open && id == op_id && epoch == self.epoch => {
+            } if open && id == op_id && epoch == self.epoch => {
                 self.publish(state, None, Some(code), done).await
             }
             _ => bail!("unconfirmed serial transition"),

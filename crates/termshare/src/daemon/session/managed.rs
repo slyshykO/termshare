@@ -15,7 +15,11 @@ use uuid::Uuid;
 
 use supervisor::managed::{Change, Update};
 
+mod agent;
+pub(in crate::daemon) use agent::{Queued, SerialReceipt};
+
 pub(super) struct Port {
+    ledger: agent::Ledger,
     pub state: PortState,
     identity: Option<Identity>,
     error: Option<Code>,
@@ -25,6 +29,7 @@ pub(super) struct Port {
 impl Port {
     pub fn new() -> Self {
         Self {
+            ledger: agent::Ledger::default(),
             state: PortState::Closed,
             identity: None,
             error: None,
@@ -59,17 +64,41 @@ impl Data {
             .is_none_or(|port| port.state == PortState::Open && !self.input.uncertain)
     }
 
-    fn check_port(&self, revision: u64) -> Result<&Port> {
+    fn check_port(&self, revision: u64) -> Result<&Port, Rejected> {
         let port = self.port.as_ref().ok_or_else(unmanaged)?;
-        ensure!(
-            self.core.state() == State::Running,
-            Rejected::new("session_exited", "session no longer running")
-        );
-        ensure!(
-            port.revision == revision,
-            Rejected::new("revision_conflict", "port changed, check serial status")
-        );
+        if self.core.state() != State::Running {
+            return Err(Rejected::new("session_exited", "session no longer running"));
+        }
+        if port.revision != revision {
+            return Err(Rejected::new(
+                "revision_conflict",
+                "port changed, check serial status",
+            ));
+        }
         Ok(port)
+    }
+
+    fn plan_change(&self, open: bool, revision: u64) -> Result<Option<PortState>, Rejected> {
+        let port = self.check_port(revision)?;
+        let next = match (port.state, open) {
+            (PortState::Open, true) | (PortState::Closed, false) => return Ok(None),
+            (PortState::Closed | PortState::Disconnected, true) => PortState::Opening,
+            (PortState::Open | PortState::Disconnected, false) => PortState::Closing,
+            (PortState::Unknown, _) => return Err(Rejected::device(Code::OutcomeUnknown)),
+            _ => return Err(busy()),
+        };
+        if revision.checked_add(3).is_none() {
+            return Err(Rejected::new("overflow", "port revision exhausted"));
+        }
+        Ok(Some(next))
+    }
+
+    fn begin_change(&mut self, next: PortState) {
+        self.port
+            .as_mut()
+            .expect("managed session")
+            .transition(next, None);
+        self.fence_input();
     }
 }
 
@@ -152,11 +181,12 @@ impl Handle {
             let grant = data.core.grant(bridge).map_err(|_| {
                 Rejected::new("control_denied", "share this session with the bridge first")
             })?;
-            data.core.grant_serial(grant, ttl).map_err(|e| match e {
+            let turn = data.core.grant_serial(grant, ttl).map_err(|e| match e {
                 Error::Busy => Rejected::new("busy", "serial control is already granted"),
                 Error::InvalidSerialDuration => Rejected::new("invalid_argument", &e.to_string()),
                 _ => Rejected::new("control_denied", &e.to_string()),
             })?;
+            data.port.as_mut().unwrap().ledger = agent::Ledger::new(turn.id);
         } else {
             data.core.revoke_serial(bridge).map_err(|_| {
                 Rejected::new("control_denied", "bridge does not hold serial control")
@@ -220,28 +250,28 @@ impl Handle {
         let (done, reply) = oneshot::channel();
         {
             let mut data = self.current();
-            let port = data.check_port(revision)?;
-            let next = match (port.state, open) {
-                (PortState::Open, true) | (PortState::Closed, false) => {
-                    return self.port_snapshot(&data, false);
-                }
-                (PortState::Closed | PortState::Disconnected, true) => PortState::Opening,
-                (PortState::Open | PortState::Disconnected, false) => PortState::Closing,
-                (PortState::Unknown, _) => bail!(Rejected::device(Code::OutcomeUnknown)),
-                _ => bail!(busy()),
+            let Some(next) = data.plan_change(open, revision)? else {
+                return self.port_snapshot(&data, false);
             };
-            ensure!(
-                revision.checked_add(3).is_some(),
-                Rejected::new("overflow", "port revision exhausted")
-            );
             let permit = link.changes.try_reserve().map_err(|_| busy())?;
-            data.port.as_mut().unwrap().transition(next, None);
-            data.fence_input();
+            data.begin_change(next);
             self.publish();
-            permit.send(Change { open, done });
+            permit.send(Change::Owner { open, done });
         }
         let operation = Uuid::new_v4();
         let result = reply.await.unwrap_or(Err(Code::OutcomeUnknown));
+        self.audit_change("owner", operation, open, revision, &result);
+        Ok(result.map_err(Rejected::device)?)
+    }
+
+    fn audit_change(
+        &self,
+        actor: &str,
+        operation: Uuid,
+        open: bool,
+        revision: u64,
+        result: &Result<SerialStatus, Code>,
+    ) {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -250,10 +280,9 @@ impl Handle {
         let outcome = result.as_ref().map(|s| s.state);
         let _ = writeln!(
             std::io::stderr(),
-            "ts_ms={timestamp} session={} actor=owner op_id={operation} action=serial_{action} expected_revision={revision} result={outcome:?}",
+            "ts_ms={timestamp} session={} actor={actor} op_id={operation} action=serial_{action} expected_revision={revision} result={outcome:?}",
             self.id
         );
-        Ok(result.map_err(Rejected::device)?)
     }
 }
 

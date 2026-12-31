@@ -29,7 +29,7 @@ use input::{InputState, WriteAction};
 pub(super) mod input;
 #[cfg(test)]
 mod load;
-mod managed;
+pub(super) mod managed;
 mod observation;
 
 struct Data {
