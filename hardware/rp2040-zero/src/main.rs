@@ -1,12 +1,27 @@
-//! USB CDC test target for a Waveshare RP2040-Zero. No GPIO or sensors.
+//! USB CDC test target with an onboard RGB heartbeat for the Waveshare RP2040-Zero.
 #![no_std]
 #![no_main]
 
 use panic_halt as _;
-use rp2040_hal::{clocks::init_clocks_and_plls, entry, pac, usb::UsbBus, watchdog::Watchdog};
+use rp2040_hal::{
+    Sio, Timer,
+    clocks::{Clock, init_clocks_and_plls},
+    entry,
+    gpio::Pins,
+    pac,
+    pio::PIOExt,
+    usb::UsbBus,
+    watchdog::Watchdog,
+};
+use smart_leds::{RGB8, SmartLedsWrite};
 use termshare_rp2040_zero::{Protocol, Reply};
 use usb_device::{class_prelude::UsbBusAllocator, prelude::*};
 use usbd_serial::{SerialPort, USB_CLASS_CDC};
+use ws2812_pio::Ws2812Direct;
+
+const WHITE: RGB8 = RGB8::new(32, 32, 32);
+const OFF: RGB8 = RGB8::new(0, 0, 0);
+const HALF_PERIOD_US: u32 = 500_000;
 
 // SAFETY: memory.x reserves the first 256 bytes of flash for this boot stage.
 #[unsafe(link_section = ".boot2")]
@@ -28,6 +43,17 @@ fn main() -> ! {
     )
     .ok()
     .unwrap();
+    let timer = Timer::new(p.TIMER, &mut p.RESETS, &clocks);
+    let sio = Sio::new(p.SIO);
+    let pins = Pins::new(p.IO_BANK0, p.PADS_BANK0, sio.gpio_bank0, &mut p.RESETS);
+    let (mut pio, sm0, _, _, _) = p.PIO0.split(&mut p.RESETS);
+    let mut led = Ws2812Direct::new(
+        pins.gpio16.into_function(),
+        &mut pio,
+        sm0,
+        clocks.system_clock.freq(),
+    );
+
     let bus = UsbBusAllocator::new(UsbBus::new(
         p.USBCTRL_REGS,
         p.USBCTRL_DPRAM,
@@ -50,7 +76,17 @@ fn main() -> ! {
     let mut reply = Reply::new();
     let mut sent = 0;
     let mut byte = [0];
+    let mut led_on = false;
+    let mut last_toggle = timer.get_counter_low();
     loop {
+        // Keep blinking before USB enumeration and while a reply is pending.
+        let now = timer.get_counter_low();
+        if now.wrapping_sub(last_toggle) >= HALF_PERIOD_US {
+            last_toggle = now;
+            led_on = !led_on;
+            led.write([if led_on { WHITE } else { OFF }]).unwrap();
+        }
+
         usb.poll(&mut [&mut port]);
         if usb.state() != UsbDeviceState::Configured {
             protocol.disconnect();

@@ -21,8 +21,10 @@ cortex-m-rt = "0.7"
 panic-halt = "1"
 rp2040-boot2 = "0.3"
 rp2040-hal = { version = "0.11", features = ["rt", "critical-section-impl"] }
+smart-leds = "0.4"
 usb-device = "0.3"
 usbd-serial = "0.2"
+ws2812-pio = "0.9"
 
 [[bin]]
 name = "termshare-rp2040-zero"

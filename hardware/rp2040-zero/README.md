@@ -2,6 +2,10 @@
 
 This standalone Rust project targets a Waveshare RP2040-Zero with a 12 MHz crystal and 2 MiB of flash. It exposes a USB CDC serial port. No sensor, GPIO wiring or external UART is required. The ping counter lives in RAM and resets when the board reboots.
 
+The onboard RGB LED on GPIO16 blinks white once a second. Red, green and
+blue turn on together for 500 ms, then off for 500 ms. The blink indicates
+that the firmware loop is running, even before a serial client connects.
+
 ## 1. Prepare the firmware tools
 
 Run these commands from this directory. The firmware uses a separate Cargo workspace so the ARM target and linker script stay local to the fixture.

@@ -43,6 +43,8 @@ The [RP2040-Zero fixture](https://github.com/slyshykO/termshare/tree/main/hardwa
 - A separate supervised run extended the managed test for a physical unplug during a live keyboard turn. The port went from open at revision 6 to disconnected at 7. Both the session and controller survived. The lease ended, stale input returned `port_changed`, and replaying the old close left the revision unchanged. After reconnect, the test verified the USB identifiers on COM3 and explicitly reopened at revision 9 with the same session UUID and helper PID. A fresh keyboard grant allowed `count`, and both observers received `count=0`. Immediate reuse after stop passed.
 - The legacy `check-board COM3 --wsl` run with Plink 0.85 x64 passed. The duplicate ping left the counter at 1. Space arrived as `20` hex and Enter as `0d`. Ctrl+C interrupted Plink. Delivery of ETX to the device remains unconfirmed.
 
+The subsequent LED firmware (UF2 SHA-256 `25d5605fd419da5da246ca7281cdf68564444e822d617ee0cea129fe4919ddb1`) was flashed with the Cargo runner. The operator confirmed a white blink about once a second. The fixture returned on COM3 and passed `check-board COM3 --managed` again, including the first Space byte and immediate port reuse. The unplug and Plink results above apply to the earlier image.
+
 Use the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md#managed-serial-ports) to complete one row per physical combination. Include OS build, driver version, adapter identifiers, actual port, competing open result, recovery after unplug and any measured line pulses or reset. Keep physical tests opt-in.
 
 ## Session manager verification (M5)
