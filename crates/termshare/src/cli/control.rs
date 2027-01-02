@@ -21,6 +21,13 @@ use crate::{
     },
 };
 
+pub(super) async fn stop(session_id: String) -> Result<()> {
+    Client::connect()
+        .await?
+        .call(Owner::Stop { session_id })
+        .await
+}
+
 pub(super) async fn execute(command: Command) -> Result<()> {
     match command {
         Command::Daemon(Daemon::Serve) => daemon::serve().await?,
@@ -108,14 +115,7 @@ pub(super) async fn execute(command: Command) -> Result<()> {
             tail,
             follow,
         } => log(session, tail, follow).await?,
-        Command::Stop { session } => {
-            Client::connect()
-                .await?
-                .call::<()>(Owner::Stop {
-                    session_id: session,
-                })
-                .await?
-        }
+        Command::Stop { session } => stop(session).await?,
         Command::Mcp { label } => crate::mcp::serve(label).await?,
         Command::Doctor { session, json } => super::doctor::run(session, json).await?,
         Command::Agents { json } => {

@@ -256,6 +256,48 @@ fn attached_manager(test: &Daemon, owner: &mut Client, bridge: &str) -> Result<(
     Ok(())
 }
 
+fn stop_shortcut(test: &Daemon, executable: &str) -> Result<()> {
+    let mut owner = Client::open(
+        test.0.path(),
+        &["run", "--name", "fixture", "--", executable, "--child"],
+    )?;
+    owner.wait("fixture-ready>")?;
+    owner.wait("Ctrl+] x stop")?;
+    let session = test.info()?["session_id"].clone();
+    let mut view = Client::open(test.0.path(), &["attach", "fixture", "--view"])?;
+    view.wait("VIEW ONLY")?;
+    view.input.write_all(b"\x1dx")?;
+    view.wait("Unknown prefix command")?;
+
+    owner.input.write_all(b"\x1dx")?;
+    owner.wait("Stop session for everyone?")?;
+    owner.input.write_all(b"\x1b")?;
+    owner.wait("Stop cancelled")?;
+    // Neither the shortcut nor Escape reached the fixture. Plain Ctrl+X still does.
+    owner.input.write_all(b"\x18")?;
+    owner.wait("key-1-18")?;
+    view.wait("key-1-18")?;
+    owner.input.write_all(b"\x1dd")?;
+    owner.finish(true)?;
+    test.wait(|i| i["viewers"] == 1 && i["writer"].is_null())?;
+
+    let mut owner = Client::open(test.0.path(), &["attach", "fixture", "--prefix", "a"])?;
+    owner.wait("Ctrl+A x stop")?;
+    owner.input.write_all(b"\x01x")?;
+    owner.wait("Stop session for everyone?")?;
+    owner.input.write_all(b"y")?;
+    owner.finish(true)?;
+    view.finish(true)?;
+    let info = test.wait(|i| i["state"] == "exited" && i["viewers"] == 0)?;
+    ensure!(info["session_id"] == session);
+    let log = test.cli(&["log", "fixture"])?;
+    for local in ["Stop session for everyone?", "Stop cancelled", "key-2-"] {
+        ensure!(!log.contains(local), "{log}");
+        view.assert_absent(local)?;
+    }
+    Ok(())
+}
+
 // A raw-mode fixture can read ETX even when Windows disables Ctrl+C
 // handling for a whole process group. Check a real console command too.
 #[cfg(windows)]
@@ -422,6 +464,7 @@ fn main() -> Result<()> {
         );
     }
     test.wait(|i| i["viewers"] == 0 && i["state"] == "exited")?;
+    stop_shortcut(&test, executable.to_str().unwrap())?;
     #[cfg(windows)]
     interrupt_ping(&test)?;
     println!(

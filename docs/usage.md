@@ -133,11 +133,17 @@ Press **Ctrl+]** first, release it, then press the key in the table.
 | Next key | Action |
 | --- | --- |
 | `d` | Detach without sending input or EOF |
+| `x` | Stop the session for everyone (controller only). Wait for the prompt, then press `y` within 10 seconds. Escape cancels. |
 | `m` | Manage MCP access for this session (controller only) |
 | `?` | Show local help |
 | `Esc` | Cancel the pending shortcut |
 | `t` | Reclaim input from an assistant in a controlling attachment |
 | **Ctrl+]** | Send a literal Ctrl+] when you control input |
+
+Stopping has the same effect as `termshare stop SESSION`. The daemon
+terminates the child and closes all attachments. Unsaved work may be lost.
+The prompt and confirmation stay local. Plain **Ctrl+X** still goes to the
+running application when you control input.
 
 If the shortcut conflicts with another program, use
 `termshare attach work --prefix a`. In that attachment, **Ctrl+A** then **d**
@@ -241,7 +247,8 @@ The controller stays attached. The screen starts fresh on reopen and the
 transcript retains earlier output. Output sent while closed is unavailable.
 A close ends any keyboard turn. Grant a new one only at a safe prompt.
 In this mode **Ctrl+X** goes to the device. Use **Ctrl+]** then **d** to
-detach and `termshare stop board` to end the session.
+detach. To end the session and release the port, press **Ctrl+]** then
+**x** and confirm with **y**, or run `termshare stop board`.
 
 - `--closed` starts without opening the port. `--json` prints one JSON result and implies `--detached` on start. The other line options match the table below.
 - If the first open fails, the command exits unsuccessfully and reports the UUID of the closed session. Check `serial status` and retry `serial open` with that UUID once the device is available. A busy port never triggers an automatic retry.

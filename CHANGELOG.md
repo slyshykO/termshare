@@ -4,6 +4,7 @@
 
 ### Added
 
+- Controllers can press **Ctrl+]** then **x** and confirm with **y** to stop the attached session. Escape cancels the prompt. Plain **Ctrl+X** keeps its application-specific behavior.
 - `cargo xtask publish` replaces the removed `cargo xtask package` command and builds a tested local archive and checksum. Use `-d DIR` or `--directory DIR` to also install or update the release in `DIR/termshare`.
 
 - Added a private managed mode to `termshare-serial` that can release and reopen a serial port in the same process. Existing standalone and PTY sessions keep their current behavior.

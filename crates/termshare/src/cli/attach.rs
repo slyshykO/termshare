@@ -21,6 +21,7 @@ enum Wake {
     Terminal(Event),
     Resize,
     Resync,
+    StopExpired,
 }
 
 enum Sent {
@@ -134,7 +135,7 @@ pub async fn run(mut client: Client, session: String, view: bool, prefix: char) 
             id: attached.attachment_id,
             view,
             prefix,
-            pending: false,
+            prompt: Prompt::Idle,
             notice: "",
             input: InputStatus::default(),
         },
@@ -172,7 +173,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
         let mut initialized = false;
         loop {
             let ready = initialized && self.outstanding.is_none();
+            let deadline = match self.local.prompt {
+                Prompt::ConfirmStop(until) => Some(until),
+                _ => None,
+            };
             let wake = tokio::select! {
+                _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
+                    if deadline.is_some() => Wake::StopExpired,
                 _ = sleep_until(resize.unwrap_or_else(Instant::now)),
                     if resize.is_some() && ready => Wake::Resize,
                 _ = std::future::ready(()),
@@ -189,6 +196,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
             };
             let local = &mut self.local;
             let action = match wake {
+                Wake::StopExpired => {
+                    local.cancel_stop();
+                    Console::draw("", size, &local.status())?;
+                    continue;
+                }
                 Wake::Resize => {
                     resize = None;
                     resync = false;
@@ -263,7 +275,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
                     continue;
                 }
                 Wake::Terminal(event) if local.opens_manager(&event) => {
-                    local.pending = false;
+                    local.prompt = Prompt::Idle;
                     local.notice = "";
                     frames = Frames::default();
                     if let Some(exit) = self.menu(console, session_id.clone()).await? {
@@ -282,10 +294,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
                     continue;
                 }
                 Wake::Terminal(event) => {
-                    let old = (local.pending, local.notice);
+                    let old = (local.prompt, local.notice);
                     let action = local.event(event);
-                    if old != (local.pending, local.notice) {
+                    if old != (local.prompt, local.notice) {
                         Console::draw("", size, &local.status())?;
+                        if matches!(local.prompt, Prompt::ConfirmStop(_)) {
+                            // Discard confirmation keys queued before the prompt was visible.
+                            accept_from = std::time::Instant::now();
+                        }
+                    }
+                    if local.prompt == Prompt::Stopping {
+                        // Use the ordinary owner RPC on a separate connection, with the
+                        // UUID returned by attach rather than the original session alias.
+                        super::control::stop(session_id.clone())
+                            .await
+                            .with_context(|| {
+                                format!("stop not confirmed, check 'termshare info {session_id}'")
+                            })?;
+                        return Ok(None);
                     }
                     let Some(action) = action else { continue };
                     action
@@ -296,19 +322,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    Idle,
+    Prefix,
+    ConfirmStop(Instant),
+    Stopping,
+}
+
 struct Local {
     id: String,
     view: bool,
     prefix: char,
-    pending: bool,
+    prompt: Prompt,
     notice: &'static str,
     input: InputStatus,
 }
 
 impl Local {
+    fn cancel_stop(&mut self) {
+        self.prompt = Prompt::Idle;
+        self.notice = "Stop cancelled.";
+    }
+
     fn opens_manager(&self, event: &Event) -> bool {
         let Event::Key(key) = event else { return false };
-        self.pending
+        self.prompt == Prompt::Prefix
             && !self.view
             && key.code == KeyCode::Char('m')
             && key.kind == KeyEventKind::Press
@@ -328,7 +367,9 @@ impl Local {
         let reclaimed = self.input.holder.is_some() && status.holder.is_none();
         if status.holder != self.input.holder {
             self.notice = if reclaimed {
-                self.pending = false;
+                if self.prompt == Prompt::Prefix {
+                    self.prompt = Prompt::Idle;
+                }
                 "Input reclaimed. Check for partially typed input."
             } else {
                 ""
@@ -353,34 +394,62 @@ impl Local {
             "CONTROL".into()
         };
         let prefix = self.prefix;
-        if self.pending {
-            let controls = if self.view { "" } else { "m manager  t take  " };
-            format!(" {role} | Ctrl+{prefix} ...  {controls}d detach  ? help  Esc cancel")
+        if matches!(self.prompt, Prompt::ConfirmStop(_)) {
+            " Stop session for everyone? y confirm (10s)  Esc cancel".into()
+        } else if self.prompt == Prompt::Stopping {
+            " Stopping session...".into()
+        } else if self.prompt == Prompt::Prefix {
+            let controls = if self.view {
+                ""
+            } else {
+                "m manager t take x stop "
+            };
+            format!(" {role} | Ctrl+{prefix} {controls}d detach ? help Esc cancel")
         } else if self.input.uncertain {
             format!(" {role} | Write outcome unknown. Inspect device, then take input.")
         } else if self.input.in_flight && self.input.holder.is_none() {
             format!(" {role} | A dispatched write may still finish. Check input.")
         } else if self.input.holder.is_some() && !self.view {
+            let spacer = if self.notice.is_empty() { "" } else { " " };
             format!(
-                " {role} | {}Ctrl+{prefix} t take  Ctrl+{prefix} d detach",
+                " {role} | {}{spacer}Ctrl+{prefix} t take  Ctrl+{prefix} d detach",
                 self.notice
             )
         } else if !self.notice.is_empty() {
             format!(" {role} | {}", self.notice)
-        } else {
+        } else if self.view {
             format!(" {role} | Ctrl+{prefix} d detach  Ctrl+{prefix} ? help")
+        } else {
+            format!(" {role} | Ctrl+{prefix} d detach  Ctrl+{prefix} x stop  Ctrl+{prefix} ? help")
         }
     }
 
     fn event(&mut self, event: Event) -> Option<Action> {
+        if let Prompt::ConfirmStop(until) = self.prompt {
+            match event {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if key.code == KeyCode::Char('y')
+                        && key.modifiers.is_empty()
+                        && Instant::now() < until
+                    {
+                        self.prompt = Prompt::Stopping;
+                        return None;
+                    }
+                }
+                Event::Paste(_) => (),
+                _ => return None,
+            }
+            self.cancel_stop();
+            return None;
+        }
         let attachment_id = self.id.clone();
         if let Event::Paste(text) = event {
-            self.pending = false;
+            self.prompt = Prompt::Idle;
             if self.view {
                 return None;
             }
             if self.input.holder.is_some() {
-                self.notice = "Paste ignored. ";
+                self.notice = "Paste ignored.";
                 return None;
             }
             if text.len() + 12 > MAX_INPUT {
@@ -399,11 +468,18 @@ impl Local {
         let key = Key::from_event(event)?;
         let prefix = key.control() == Some(self.prefix as u8 & 31);
         self.notice = "";
-        if self.pending {
-            self.pending = false;
+        if self.prompt == Prompt::Prefix {
+            self.prompt = Prompt::Idle;
             if !prefix {
                 match key.code {
                     KeyCode::Char('d') => return Some(Action::Detach { attachment_id }),
+                    KeyCode::Char('x')
+                        if !self.view
+                            && event.kind == KeyEventKind::Press
+                            && event.modifiers.is_empty() =>
+                    {
+                        self.prompt = Prompt::ConfirmStop(Instant::now() + Duration::from_secs(10));
+                    }
                     KeyCode::Char('t') if !self.view => {
                         return Some(Action::Take { attachment_id });
                     }
@@ -411,7 +487,7 @@ impl Local {
                         self.notice = if self.view {
                             "d detach | Esc cancel"
                         } else {
-                            "m manager | d detach | t take | repeat prefix to send it | Esc cancel"
+                            "m manager  d detach  x stop  t take  repeat prefix to send it  Esc cancel"
                         }
                     }
                     KeyCode::Esc => (),
@@ -420,7 +496,7 @@ impl Local {
                 return None;
             }
         } else if prefix {
-            self.pending = true;
+            self.prompt = Prompt::Prefix;
             return None;
         }
         if self.view {
@@ -428,7 +504,7 @@ impl Local {
             return None;
         }
         if self.input.holder.is_some() {
-            self.notice = "Key ignored. ";
+            self.notice = "Key ignored.";
             return None;
         }
         Some(Action::Key {
@@ -493,16 +569,68 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
 
-    #[test]
-    fn prefix_stays_local_outside_of_paste() {
-        let mut local = Local {
+    fn controller() -> Local {
+        Local {
             id: "one".into(),
             view: false,
             prefix: ']',
-            pending: false,
+            prompt: Prompt::Idle,
             notice: "",
             input: InputStatus::default(),
+        }
+    }
+
+    #[test]
+    fn stop_requires_a_controller_and_a_fresh_plain_confirmation() {
+        let mut local = controller();
+        let key =
+            |ch, mods, kind| Event::Key(KeyEvent::new_with_kind(KeyCode::Char(ch), mods, kind));
+        let press = |ch| key(ch, KeyModifiers::NONE, KeyEventKind::Press);
+        let prefix = || key(']', KeyModifiers::CONTROL, KeyEventKind::Press);
+        let prompt = |local: &mut Local| {
+            assert!(local.event(prefix()).is_none());
+            assert!(local.event(press('x')).is_none());
+            assert!(matches!(local.prompt, Prompt::ConfirmStop(_)));
         };
+        local.view = true;
+        local.event(prefix());
+        assert!(!local.status().contains("x stop"));
+        assert!(local.event(press('x')).is_none());
+        assert!(local.prompt == Prompt::Idle);
+        local.view = false;
+        for event in [
+            key('x', KeyModifiers::CONTROL, KeyEventKind::Press),
+            key('x', KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            local.event(prefix());
+            assert!(local.event(event).is_none());
+            assert!(local.prompt == Prompt::Idle);
+        }
+        for cancel in [
+            press('n'),
+            key('y', KeyModifiers::ALT, KeyEventKind::Press),
+            Event::Paste("y".into()),
+        ] {
+            prompt(&mut local);
+            assert!(local.event(cancel).is_none());
+            assert!(local.prompt == Prompt::Idle);
+        }
+        local.prompt = Prompt::ConfirmStop(Instant::now());
+        assert!(local.event(press('y')).is_none());
+        assert!(local.prompt == Prompt::Idle);
+        local.input.holder = Some("agent".into());
+        prompt(&mut local);
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            assert!(local.event(key('y', KeyModifiers::NONE, kind)).is_none());
+            assert!(matches!(local.prompt, Prompt::ConfirmStop(_)));
+        }
+        assert!(local.event(press('y')).is_none());
+        assert!(local.prompt == Prompt::Stopping);
+    }
+
+    #[test]
+    fn prefix_stays_local_outside_of_paste() {
+        let mut local = controller();
         let prefix = Event::Key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::CONTROL));
         let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
         let menu = key(KeyCode::Char('m'));
@@ -511,7 +639,7 @@ mod tests {
             local.event(menu.clone()),
             Some(Action::Key { .. })
         ));
-        assert!(local.event(prefix.clone()).is_none() && local.pending);
+        assert!(local.event(prefix.clone()).is_none() && local.prompt == Prompt::Prefix);
         assert!(local.opens_manager(&menu));
         for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
             assert!(!local.opens_manager(&Event::Key(KeyEvent::new_with_kind(
@@ -525,7 +653,7 @@ mod tests {
             KeyModifiers::ALT
         ))));
         assert!(!local.opens_manager(&Event::Paste("m".into())));
-        assert!(local.event(key(KeyCode::Esc)).is_none() && !local.pending);
+        assert!(local.event(key(KeyCode::Esc)).is_none() && local.prompt == Prompt::Idle);
         local.event(prefix.clone());
         assert!(matches!(
             local.event(prefix.clone()),

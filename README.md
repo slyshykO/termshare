@@ -30,6 +30,7 @@ One controller sets the PTY size and sends keys. A second controller gets `busy`
 | After Ctrl+] | Local action |
 |---|---|
 | `d` | Detach without sending bytes or EOF |
+| `x` | Stop the session for everyone (controller only). Press `y` to confirm within 10 seconds or Escape to cancel. |
 | `m` | Open the access manager for this session (controller only) |
 | `?` | Show help |
 | Escape | Cancel the pending prefix |
