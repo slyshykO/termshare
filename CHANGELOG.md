@@ -4,6 +4,7 @@
 
 ### Added
 
+- MCP `read_output` and `send_and_wait` accept `include_timestamps: true` to show when the daemon published each range of output. Plain calls keep their existing text and cursor format.
 - Controllers can press **Ctrl+]** then **x** and confirm with **y** to stop the attached session. Escape cancels the prompt. Plain **Ctrl+X** keeps its application-specific behavior.
 - `cargo xtask publish` replaces the removed `cargo xtask package` command and builds a tested local archive and checksum. Use `-d DIR` or `--directory DIR` to also install or update the release in `DIR/termshare`.
 

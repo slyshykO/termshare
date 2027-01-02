@@ -31,9 +31,11 @@ pub(super) mod input;
 mod load;
 pub(super) mod managed;
 mod observation;
+mod timestamps;
 
 struct Data {
     core: Session,
+    timestamps: timestamps::OutputTimes,
     grid: Grid,
     controller: Option<Uuid>,
     viewers: usize,
@@ -89,6 +91,7 @@ impl Handle {
             start: Instant::now(),
             state: Mutex::new(Data {
                 core,
+                timestamps: timestamps::OutputTimes::default(),
                 grid: Grid::new(cols, rows, serial),
                 controller: None,
                 viewers: 0,
@@ -134,7 +137,12 @@ impl Handle {
                 _ => "",
             };
             let mut data = self.state.lock().unwrap();
-            let Data { core, grid, .. } = &mut *data;
+            let Data {
+                core,
+                grid,
+                timestamps,
+                ..
+            } = &mut *data;
             core.advance_to(self.start.elapsed()).unwrap();
             if matches!(
                 core.state(),
@@ -144,7 +152,13 @@ impl Handle {
                 continue;
             }
             if !text.is_empty() {
+                let start = core.transcript().end();
                 core.append(text).unwrap();
+                let unix_ms = std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                timestamps.record(start, core.transcript().base(), unix_ms);
             }
             match event {
                 Output::Bytes(bytes) => {

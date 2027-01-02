@@ -38,10 +38,17 @@ In a UART session, we had to distinguish a saved Codex registration from a live 
 - [x] Run a hardware-free PTY scenario with two bridges. Simulate a DHCP response, successful and failed transfers, a split prompt, then a boot that reaches login, reports a panic, restarts or falls silent. Verify that no timeout triggers keystrokes or another boot.
 - [x] Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo xtask test` and `cargo xtask check-release`. Record optional physical board tests separately in [release checks](../release-checks.md).
 
+## Follow-up work
+
+### Timestamped output (unreleased)
+
+- [x] Add opt-in [timestamped pages](../mcp-v1.md#timestamped-output) to `read_output` and `send_and_wait` with a separate agent capability. Preserve plain requests and reject unsupported timed writes before dispatch.
+- [x] Bound publication times to 16,384 entries per session and 128 per page. Clip them to the grant-checked UTF-8 range. Continue at the existing byte cursor.
+- [x] Cover timing eviction, transcript eviction, privacy floors, dense pages, both bridge protocols and duplicate writes.
+
 ## Later work
 
 | Candidate | Decision before implementation |
 |---|---|
-| Timestamped output | Bound timing metadata alongside the transcript and preserve existing byte offsets and privacy floors. |
 | Single-action input grant | Define how one accepted action consumes the grant while preserving duplicate receipts. One action can contain multiple shell commands. |
 | Serial reconnect | Require owner confirmation of device identity, a fresh session and fresh grants. Never replay buffered input after reconnect. |

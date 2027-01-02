@@ -83,6 +83,7 @@ impl Client {
 struct Capabilities {
     extended_waits: bool,
     serial_control_v1: bool,
+    output_timestamps_v1: bool,
 }
 
 async fn connect_agent(label: &str) -> Result<(Connection<platform::Client>, Capabilities)> {
@@ -155,6 +156,13 @@ async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     });
                     continue;
                 }
+                if !capabilities.output_timestamps_v1 && operation.needs_output_timestamps() {
+                    let _ = reply.send(Outcome::Error {
+                        code: "unsupported_operation".into(),
+                        message: "Upgrade the daemon for output timestamps. No input was sent.".into(),
+                    });
+                    continue;
+                }
                 if pending.len() >= MAX_CALLS {
                     let _ = reply.send(Outcome::busy());
                     continue;
@@ -193,6 +201,7 @@ async fn disconnect_fails_inflight_calls_without_replaying() {
         Capabilities {
             extended_waits: true,
             serial_control_v1: true,
+            output_timestamps_v1: true,
         },
     ));
     let mut io = connect(server);
@@ -220,6 +229,58 @@ async fn disconnect_fails_inflight_calls_without_replaying() {
     .await
     .unwrap();
     assert!(task.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn timestamps_require_support_even_when_the_daemon_accepts_combined_writes() {
+    let (stream, server) = tokio::io::duplex(4096);
+    let (tx, rx) = mpsc::channel(MAX_CALLS);
+    let client = Client {
+        label: "test".into(),
+        connection: Mutex::new(Some(tx)),
+    };
+    let task = tokio::spawn(run(
+        connect(stream),
+        rx,
+        Capabilities {
+            extended_waits: true,
+            ..Default::default()
+        },
+    ));
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut io = connect(server);
+    for mut operation in [
+        serde_json::json!({"op":"read_output","args":{"session_id":id,"cursor":"0"}}),
+        serde_json::json!({"op":"send_and_wait","args":{
+            "session_id":id,"lease_id":uuid::Uuid::new_v4().to_string(),
+            "seq":1,"text":"dhcp","ending":"cr","idle_ms":1
+        }}),
+    ] {
+        operation["args"]["include_timestamps"] = true.into();
+        let reply = client
+            .call(serde_json::from_value(operation.clone()).unwrap())
+            .await;
+        assert!(matches!(reply, Outcome::Error {code, ..} if code == "unsupported_operation"));
+
+        // The first request reaching this older daemon must be the plain
+        // request. Its strict argument schema rejects even an explicit false.
+        operation["args"]["include_timestamps"] = false.into();
+        let plain = serde_json::from_value(operation).unwrap();
+        let daemon = async {
+            let request: serde_json::Value = receive(&mut io).await.unwrap();
+            assert!(request["args"].get("include_timestamps").is_none());
+            send(
+                &mut io,
+                &serde_json::json!({"v":VERSION,"id":request["id"],"ok":{}}),
+            )
+            .await
+            .unwrap();
+        };
+        let (reply, ()) = tokio::join!(client.call(plain), daemon);
+        assert!(matches!(reply, Outcome::Ok(_)));
+    }
+    drop(client);
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]

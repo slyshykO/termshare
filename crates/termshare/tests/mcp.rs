@@ -269,6 +269,15 @@ impl Bridge {
             if name == "read_output" {
                 assert_eq!(input["properties"]["max_bytes"]["default"], 4096);
             }
+            if matches!(name, "read_output" | "send_and_wait") {
+                assert_eq!(input["properties"]["include_timestamps"]["type"], "boolean");
+                assert!(
+                    !input["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("include_timestamps"))
+                );
+            }
             if name.starts_with("wait_for") || name == "send_and_wait" {
                 assert_eq!(input["properties"]["timeout_ms"]["default"], 5000);
             }
@@ -276,6 +285,16 @@ impl Bridge {
             assert_eq!(output["type"], "object");
             let validator = jsonschema::validator_for(output).unwrap();
             assert!(!validator.is_valid(&json!({})));
+            if name == "read_output" {
+                let mut sample = json!({"data":{
+                    "text":"ab","start":"0","next":"2","end":"2","dropped":"0",
+                    "has_more":false,"eof":true,"incomplete":false,
+                    "timestamps":[{"start":"0","unix_ms":null},{"start":"1","unix_ms":123}]
+                }});
+                assert!(validator.is_valid(&sample), "{output}");
+                sample["data"]["timestamps"][0]["unix_ms"] = json!("invalid");
+                assert!(!validator.is_valid(&sample));
+            }
             bridge.validators.insert(name.into(), validator);
         }
         assert_eq!(mutations, 5);
@@ -475,6 +494,18 @@ fn main() {
     assert_ne!(cursor, "0");
     let screen = json!({"session_id":id});
     let history = json!({"session_id":id,"cursor":"0"});
+    let timed_read = json!({"session_id":id,"cursor":cursor,"include_timestamps":true});
+    assert_eq!(
+        a.call(
+            "read_output",
+            json!({"session_id":id,"cursor":"0","include_timestamps":true})
+        )["error"]["code"],
+        "before_grant"
+    );
+    assert_eq!(
+        a.call("read_output", timed_read.clone())["data"]["timestamps"],
+        json!([])
+    );
     assert_eq!(
         a.call("read_screen", screen.clone())["error"]["code"],
         "screen_denied"
@@ -528,6 +559,17 @@ fn main() {
     assert_eq!(matched, b.finish(wb, "wait_for"));
     let page = a.call("read_output", read.clone());
     assert!(page["data"]["text"].as_str().unwrap().contains("ready>"));
+    assert!(page["data"].get("timestamps").is_none());
+    let mut timed = a.call("read_output", timed_read.clone());
+    assert_eq!(timed, b.call("read_output", timed_read));
+    let stamps = timed["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("timestamps")
+        .unwrap();
+    assert_eq!(stamps[0]["start"], *cursor);
+    assert!(stamps[0]["unix_ms"].as_u64().unwrap() > 1_000_000_000_000);
+    assert_eq!(timed, page);
     assert_eq!(page, b.call("read_output", read.clone()));
     // Both agents keep receiving child output under the local manager.
     for result in [

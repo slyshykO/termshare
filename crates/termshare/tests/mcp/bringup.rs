@@ -113,8 +113,17 @@ pub(super) fn check(rt: &Runtime) {
     let hit = b.finish(watch, "wait_for_any");
     assert_eq!(hit["data"]["matched_index"], 1);
     // Simulate losing the response. Only observation may repeat.
+    dhcp["include_timestamps"] = json!(true);
     let reply = a.call("send_and_wait", dhcp);
     assert_eq!(reply["data"]["receipt"], receipt);
+    let replay = b.call(
+        "read_output",
+        json!({
+            "session_id":id,"cursor":cursor,"max_bytes":8,"include_timestamps":true
+        }),
+    );
+    assert_eq!(reply["data"]["output"]["timestamps"][0]["start"], *cursor);
+    assert_eq!(reply["data"]["output"], replay["data"]);
     let next = &reply["data"]["output"]["next"];
     let rest = a.call("read_output", json!({"session_id":id,"cursor":next}));
     assert!(
@@ -128,6 +137,7 @@ pub(super) fn check(rt: &Runtime) {
         "sequence_conflict"
     );
     let fetch = a.call("send_and_wait", send(2, "fetch"));
+    assert!(fetch["data"]["output"].get("timestamps").is_none());
     assert!(
         fetch["data"]["output"]["text"]
             .as_str()

@@ -158,6 +158,14 @@ impl Agent {
         self.is_wait() && !matches!(self, Self::WaitFor(_))
     }
 
+    pub fn needs_output_timestamps(&self) -> bool {
+        match self {
+            Self::ReadOutput(args) => args.include_timestamps,
+            Self::SendAndWait(args) => args.include_timestamps,
+            _ => false,
+        }
+    }
+
     /// Bound variable-sized arguments before queueing calls on either side.
     /// The session core independently enforces limits and authorization.
     pub fn validate(&self) -> Result<(), Error> {

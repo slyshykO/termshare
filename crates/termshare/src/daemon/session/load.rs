@@ -60,6 +60,7 @@ async fn stalled_readers_do_not_block_capture_or_control() -> Result<()> {
                 session_id: session.id.clone(),
                 cursor: offset.to_string(),
                 max_bytes: MAX_LIMIT,
+                include_timestamps: true,
             },
         )
     };
@@ -97,6 +98,9 @@ async fn stalled_readers_do_not_block_capture_or_control() -> Result<()> {
     let lag = page(slow, 0)?;
     assert_eq!(lag.dropped, (STREAM - DEFAULT_CAPACITY).to_string());
     assert_eq!(lag.start, lag.dropped);
+    let timestamps = lag.timestamps.unwrap();
+    assert_eq!(timestamps[0].start, lag.start);
+    assert!(timestamps[0].unix_ms.is_some());
     assert_eq!(lag.end, STREAM.to_string());
     assert!(
         lag.text

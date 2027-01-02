@@ -32,6 +32,9 @@ pub struct ReadArgs {
     #[schemars(range(min = 4, max = 16384))]
     #[serde(default = "page_size")]
     pub max_bytes: usize,
+    /// Include daemon publication times for the returned UTF-8 byte ranges.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_timestamps: bool,
 }
 
 fn page_size() -> usize {
@@ -193,6 +196,9 @@ pub struct SendAndWaitArgs {
     #[schemars(range(min = 4, max = 16384))]
     #[serde(default = "page_size")]
     pub max_bytes: usize,
+    /// Include daemon publication times in the first output page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_timestamps: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -272,6 +278,19 @@ pub struct Session {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct OutputTimestamp {
+    /// Absolute byte offset. Applies up to the next entry or the page's next cursor.
+    #[schemars(schema_with = "offset")]
+    pub start: String,
+    /// Unix milliseconds on the daemon host. Null if timing history aged out.
+    #[schemars(required, extend("type" = ["integer", "null"]))]
+    pub unix_ms: Option<u64>,
+}
+
+pub const MAX_PAGE_TIMESTAMPS: usize = 128;
+
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Page {
     #[schemars(length(max = 16384))]
     pub text: String,
@@ -286,6 +305,9 @@ pub struct Page {
     pub has_more: bool,
     pub eof: bool,
     pub incomplete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<OutputTimestamp>", default, length(max = MAX_PAGE_TIMESTAMPS))]
+    pub timestamps: Option<Vec<OutputTimestamp>>,
 }
 
 #[derive(Serialize, JsonSchema)]

@@ -235,6 +235,7 @@ async fn close_fences_queued_keys_and_preserves_an_acknowledged_combined_write()
             idle_ms: None,
             timeout_ms: 30_000,
             max_bytes: 4096,
+            include_timestamps: false,
         },
     ));
     assert!(futures_util::poll!(&mut pending).is_pending());

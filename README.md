@@ -167,6 +167,8 @@ A turn lasts from 1 second to 3 hours. Use `--for 45m` or `--for 3h` for a longe
 
 The `send_and_wait` tool sends one authorized text action and returns a write receipt, a wait result and a page of output. A timeout can follow a successful write. Continue reading with `read_output` at `output.next` without sending the action again.
 
+To see when the daemon captured each part of a boot log or reply, set `include_timestamps: true` on `read_output` or `send_and_wait`. [Timestamps](docs/mcp-v1.md#timestamped-output) use host Unix milliseconds and leave the transcript text unchanged.
+
 A bridge with input can execute commands through the connected program, including local escapes. Grant access only to a trusted client. See [controlled input](docs/mcp-v1.md#controlled-input) for receipt handling, retries and recovery after an uncertain write.
 
 ## Test on a board

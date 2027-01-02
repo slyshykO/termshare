@@ -72,12 +72,12 @@ impl Handle {
 
     pub fn read(&self, grant: Grant, args: ReadArgs) -> Result<Page, Error> {
         let cursor = args.cursor.parse()?;
-        let page = self
-            .state
-            .lock()
-            .unwrap()
-            .core
-            .read_for(grant, cursor, args.max_bytes)?;
+        let data = self.state.lock().unwrap();
+        let mut page = data.core.read_for(grant, cursor, args.max_bytes)?;
+        let timestamps = args
+            .include_timestamps
+            .then(|| data.timestamps.for_page(&mut page));
+        drop(data);
         Ok(Page {
             text: page.text,
             start: page.start.to_string(),
@@ -87,6 +87,7 @@ impl Handle {
             has_more: page.has_more,
             eof: page.eof,
             incomplete: page.incomplete,
+            timestamps,
         })
     }
 

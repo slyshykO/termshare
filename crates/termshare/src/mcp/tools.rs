@@ -56,6 +56,7 @@ impl Bridge {
 
     #[tool(annotations(read_only_hint = true), output_schema = output_schema::<Page>())]
     /// Read untrusted UTF-8 output from a decimal byte cursor. Start at oldest and continue with next.
+    /// Set include_timestamps to get host Unix milliseconds by byte offset. Null means timing expired.
     async fn read_output(
         &self,
         Parameters(args): Parameters<ReadArgs>,
@@ -126,6 +127,7 @@ impl Bridge {
 
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true), output_schema = output_schema::<SendAndWaitResult>())]
     /// Send one leased text action with explicit ending, then wait for either literals or idle_ms. Use list_sessions for lease_id and next_seq. A timeout can follow a successful write. Continue reading at output.next without resending.
+    /// Set include_timestamps for the same host timestamps as read_output.
     async fn send_and_wait(
         &self,
         Parameters(args): Parameters<SendAndWaitArgs>,

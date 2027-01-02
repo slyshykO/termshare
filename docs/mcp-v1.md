@@ -20,7 +20,7 @@ Run `termshare doctor [SESSION] [--json]` as the owner to check daemon reachabil
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `list_sessions` | `{}` | Returns the bridge UUID and only its granted sessions. |
-| `read_output` | `session_id`, `cursor`, optional `max_bytes` | Choose a page limit of 4–16384 bytes, default 4096. Use `next` to continue. `dropped` counts evicted bytes. |
+| `read_output` | `session_id`, `cursor`, optional `max_bytes` and `include_timestamps` | Choose a page limit of 4–16384 bytes, default 4096. Use `next` to continue. `dropped` counts evicted bytes. |
 | `wait_for` | `session_id`, `cursor`, `literal`, optional `timeout_ms` | Searches existing and future text for a case-sensitive literal of 1–512 UTF-8 bytes, including prompts without newlines. Default 5000 ms, maximum 30000 ms, zero polls. |
 | `wait_for_any` | `session_id`, `cursor`, `literals`, optional `timeout_ms` | Searches for 1–8 case-sensitive literals of 1–512 UTF-8 bytes each. The first completed match wins. Ties favor the lowest zero-based `matched_index`. |
 | `wait_for_idle` | `session_id`, `cursor`, `idle_ms`, optional `timeout_ms` | Waits for 1–30000 ms without new transcript bytes. Returns `idle`, `timeout`, `gap` or `eof`. |
@@ -34,6 +34,35 @@ Use decimal strings for absolute UTF-8 byte offsets. Each call has its own curso
 ```
 
 On `matched`, `next` follows the first match. On `timeout` it preserves a potential partial match. On `gap` it points to a resumable position after eviction or a managed stream change. On `eof` the final output has been scanned. Use the original cursor with `read_output` to inspect the surrounding text. The `incomplete` flag reports a capture failure.
+
+### Timestamped output
+
+Set `include_timestamps` to `true` on `read_output` or `send_and_wait` to see when the daemon published each part of the text. By default the page omits `timestamps`. For example, read a saved boot cursor with
+
+```json
+{"session_id":"6ba1409e-9531-4486-a714-594d8dff5fe3","cursor":"120","include_timestamps":true}
+```
+
+The page appears in `data` for `read_output` and in `data.output` for `send_and_wait`. An example page is
+
+```json
+{
+  "text": "Booting\nlogin:",
+  "start": "120", "next": "134", "end": "134", "dropped": "0",
+  "has_more": false, "eof": false, "incomplete": false,
+  "timestamps": [
+    {"start": "120", "unix_ms": 1798800000000},
+    {"start": "128", "unix_ms": 1798800002350}
+  ]
+}
+```
+
+Here the daemon published `login:` 2.35 seconds after `Booting`. Each entry applies from its absolute UTF-8 byte offset up to the following entry or the page's `next`. The first entry always starts at the first returned byte, even when a grant or cursor starts partway through a chunk. An empty page has `timestamps: []`. The text and cursor units stay unchanged.
+
+- Times are Unix milliseconds on the daemon host. Buffering and terminal redraws can group or split lines. Adjacent chunks in the same millisecond share an entry. Host clock changes can move timestamps backwards. Waits still use a monotonic clock.
+- Each session keeps up to 16,384 timing entries alongside the 4 MiB transcript. If older text outlives its timing entry, its range has `"unix_ms":null`. Only lost text counts toward `dropped`.
+- A timed page stops after 128 entries or at the normal byte limit, whichever comes first. While `has_more` is true, call `read_output` at `next` with `include_timestamps` enabled. This also continues a combined response without repeating the write.
+- An older daemon without [timestamp support](ipc-v1.md#agent-connection) yields `unsupported_operation` before any input is sent. Plain calls still work.
 
 ### Watch a boot
 
@@ -96,7 +125,7 @@ The owner first runs `termshare share SESSION BRIDGE`, then `termshare give SESS
 | Tool | Additional fields | Effect |
 | --- | --- | --- |
 | `send_input` | `text`, optional `ending` | Nonempty UTF-8 text without C0, C1 or DEL. Choose `none` (default), `cr`, `lf` or `crlf`. The whole action must fit in 4096 bytes. |
-| `send_and_wait` | `text`, `ending`, either `literals` or `idle_ms`, optional `timeout_ms` and `max_bytes` | Sends one text action under the same limits as `send_input` and observes from the receipt's `before` offset. The ending is required. |
+| `send_and_wait` | `text`, `ending`, either `literals` or `idle_ms`, optional `timeout_ms`, `max_bytes` and `include_timestamps` | Sends one text action under the same limits as `send_input` and observes from the receipt's `before` offset. The ending is required. |
 | `send_key` | `key` | One of `Enter`, `Space`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `CtrlC` or `CtrlD`. Arrows follow the current cursor mode. CtrlC sends a keypress. |
 
 **Windows serial exception.** ConPTY can drop LF. In a session marked `--serial`, `send_input` and `send_and_wait` accept only `none` or `cr` on Windows. The daemon also rejects `send_key` with `CtrlC` for a Windows serial executable named `plink.exe`, which intercepted Ctrl+C in the hardware check. Both refusals return `invalid_argument` before dispatch and preserve the sequence. Human keystrokes still go to the child. See the [matrix](release-checks.md) before granting input.

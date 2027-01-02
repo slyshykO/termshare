@@ -123,8 +123,9 @@ Press **Ctrl+C** in a log follower to stop following. In an interactive
 attachment, **Ctrl+C** normally goes to the program.
 
 The transcript contains terminal text with escape sequences removed.
-Each session retains at most 4 MiB in memory. Copy important output before reusing
-a name or stopping the daemon. Logs can contain secrets and echoed input.
+Each session retains at most 4 MiB of transcript text in memory. Copy important
+output before reusing a name or stopping the daemon. Logs can contain secrets
+and echoed input.
 
 ### Keyboard shortcuts
 
@@ -595,6 +596,13 @@ that position. This avoids matching a previous boot.
 Replace the example strings with those printed by your firmware. A bootloader
 banner may be expected during a cold boot. To watch the next stage, continue
 from the match's `next` cursor with the outcomes relevant to that stage.
+
+To look for delays between boot messages, ask the assistant to call
+`read_output` with `include_timestamps: true` from the saved cursor.
+`send_and_wait` accepts the same option.
+[Timestamps](https://github.com/slyshykO/termshare/blob/main/docs/mcp-v1.md#timestamped-output)
+show when the host published output. Buffering can make several lines
+appear together.
 
 ## MCP tool reference
 

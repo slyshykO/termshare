@@ -58,6 +58,7 @@ enum Query {
         receipt: Receipt,
         wait: Observation,
         max_bytes: usize,
+        include_timestamps: bool,
     },
 }
 
@@ -149,11 +150,13 @@ async fn prepare_query(
         ),
         Agent::SendAndWait(args) => {
             let max_bytes = args.max_bytes;
+            let include_timestamps = args.include_timestamps;
             let (receipt, wait) = session.send_and_wait(grant, args).await?;
             Query::Combined {
                 receipt,
                 wait,
                 max_bytes,
+                include_timestamps,
             }
         }
         Agent::SendInput(_) | Agent::SendKey(_) => {
@@ -178,12 +181,14 @@ impl Query {
                 receipt,
                 wait,
                 max_bytes,
+                include_timestamps,
             } => {
                 // Materialize only when ready to send, under the original read grant.
                 let read = ReadArgs {
                     session_id: session.id.clone(),
                     cursor: receipt.before.to_string(),
                     max_bytes,
+                    include_timestamps,
                 };
                 json!(SendAndWaitResult {
                     receipt: receipt.into(),
@@ -261,7 +266,10 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     respond(
         &mut io,
         hello,
-        Ok(json!({"bridge_id":bridge.0.to_string(),"max_frame":MAX_FRAME, "extended_waits":true,"serial_control_v1":true})),
+        Ok(json!({
+            "bridge_id":bridge.0.to_string(), "max_frame":MAX_FRAME,
+            "extended_waits":true, "serial_control_v1":true, "output_timestamps_v1":true
+        })),
     )
     .await?;
     io.codec_mut().set_max_frame_length(MAX_FRAME);
@@ -383,6 +391,7 @@ async fn queued_replies_cannot_cross_grant_generations() -> Result<()> {
             session_id: session.id.clone(),
             cursor: "0".into(),
             max_bytes: 4096,
+            include_timestamps: true,
         }),
         Agent::ReadScreen(ScreenArgs {
             session_id: session.id.clone(),

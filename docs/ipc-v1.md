@@ -48,6 +48,8 @@ The agent hello advertises `"serial_control_v1":true` independently of extended 
 
 The agent hello reply advertises `"extended_waits":true`. If the flag is missing or false, the bridge returns `unsupported_operation` locally for `wait_for_any`, `wait_for_idle` and `send_and_wait`. It never translates a combined call into a separate write. The original six operations remain available.
 
+The independent `"output_timestamps_v1":true` capability enables [timestamped output](mcp-v1.md#timestamped-output) on `read_output` and `send_and_wait`. Without it the bridge rejects `include_timestamps: true` locally with `unsupported_operation` before dispatch. When false or omitted, the bridge leaves the argument off the wire and the daemon omits `timestamps` from the page. Timing metadata follows the same grant, cursor and dispatch checks as the text.
+
 All four wait operations share the same four slots. A combined request reserves one call and one wait slot before writing. It validates both phases, uses the original read grant for the entire request and builds the first output page at reply time. The bridge allows 40 seconds for a call, including up to three seconds for the PTY write and 30 seconds for observation.
 
 The owner checks `agents` and sends `share {session_id, bridge_id, history, screen}` or `revoke {session_id, bridge_id}`. Replacing a grant invalidates the previous generation. The daemon wakes affected waits and checks the grant again before dispatching results. Connection loss removes every grant for that bridge. Bytes already sent cannot be recalled.

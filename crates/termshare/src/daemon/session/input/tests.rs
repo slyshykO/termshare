@@ -70,6 +70,7 @@ impl Fixture {
             idle_ms: None,
             timeout_ms: 30000,
             max_bytes: 4096,
+            include_timestamps: false,
         }
     }
 
