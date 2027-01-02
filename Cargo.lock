@@ -1755,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "termshare"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1782,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "termshare-core"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "proptest",
  "thiserror 2.0.27",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "termshare-serial"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "termshare-serial-protocol"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "serde",
  "serde_json",

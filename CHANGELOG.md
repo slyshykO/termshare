@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.5 - 2027-01-02
+
 ### Added
 
 - MCP `read_output` and `send_and_wait` accept `include_timestamps: true` to show when the daemon published each range of output. Plain calls keep their existing text and cursor format.
