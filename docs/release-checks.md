@@ -4,16 +4,44 @@ The [native CI runs](https://github.com/slyshykO/termshare/actions/workflows/ci.
 
 ## Managed serial verification (S6)
 
-Local checks on 2026-12-31 used Rust 1.101.0 and the S6 working tree based on `5b0c319`. Use native CI results for the exact candidate before distributing it. Earlier Plink and session manager checks cover different builds.
+[CI run 52986866247](https://github.com/slyshykO/termshare/actions/runs/52986866247) passed for [`ac6cfba`](https://github.com/slyshykO/termshare/commit/ac6cfba140d7e5a69fa7458d8dd39379c3f725b6).
+The [Ubuntu x64](https://github.com/slyshykO/termshare/actions/runs/52986866247/job/164059426943),
+[Windows x64](https://github.com/slyshykO/termshare/actions/runs/52986866247/job/164059426756) and
+[macOS ARM64](https://github.com/slyshykO/termshare/actions/runs/52986866247/job/164059426678)
+jobs passed formatting, Clippy, the PTY fixture build, `xtask test` and `xtask check-release`.
+All three uploaded native packages. The [RP2040-Zero job](https://github.com/slyshykO/termshare/actions/runs/52986866247/job/164059426281) passed host tests and built the firmware. CI uses simulated devices. The managed PTY handoff tests run only on Linux.
+
+### Local Windows checks on 2027-01-02
+
+Windows 11 Pro 26H2 build 26300.10253, Rust 1.101.0, `x86_64-pc-windows-msvc`, revision `ac6cfba`.
+
+- Formatting and Clippy passed for the workspace and xtask. The serial protocol, helper, interactive and MCP tests passed, as did `cargo +stable xtask test`. The RP2040-Zero host tests, formatting, Clippy and Thumbv6-M release build also passed.
+- `cargo +stable xtask check-wsl` passed with one Windows bridge launched through WLinux on WSL2 and one launched natively. The test used simulated board output.
+- `cargo +stable xtask check-release` passed the extracted ZIP checks, including a closed managed session and rejection of missing and incompatible helpers. The ZIP matched its SHA-256 file. Three batches of eight PTY children each left six daemon threads and 111 handles after cleanup.
+- In eight separate managed sessions, `serial start --closed`, `serial close` and `serial status` preserved the session UUID, helper PID and revision 0. Every helper exited within five seconds of `stop`. These cleanup checks kept the port closed.
+
+Two timeouts occurred during testing. The sandboxed Ctrl+C check timed out interrupting loopback ping. It passed outside the sandbox both alone and in the full suite. During a concurrent WSL2 run, `queued_replies_cannot_cross_grant_generations` timed out waiting for PTY cleanup. It passed in isolation and on the next full run. The cause of the cleanup timeout is unknown.
+
+### Port and adapter results
+
+The local Linux checks on 2026-12-31 used Rust 1.101.0 and the S6 working tree based on `5b0c319`. Earlier Plink and session manager checks cover different builds.
 
 | OS and CPU | Driver and adapter | Exclusive access and reuse | Unplug | DTR / RTS |
 | --- | --- | --- | --- | --- |
 | Ubuntu 24.04.5 x64, kernel 7.0.0-56-generic | Linux devpts, private PTY pair | Competing monitor refused. Standalone access after close and stop passed. Eight cycles showed one helper descriptor while open and zero after close. | Dropping the PTY master ended the lease. Session and controller survived. Stale input failed and replaying the old close left the port disconnected. | No electrical lines |
 | Linux, physical device | Driver and adapter pending | Pending | Pending | Unmeasured |
-| Windows x64 | GNU target cross-checked only. Native build, driver and adapter pending. | Pending | Pending | Unmeasured |
-| macOS ARM64 | Cross-checked only. Native build, driver and adapter pending. | Pending | Pending | Unmeasured |
+| Windows 11 Pro 26H2 x64, build 26300.10253 | Microsoft USB Serial Device (`usbser.inf` 10.0.26100.10248), Waveshare RP2040-Zero USB CDC, `16c0:27dd`, `TS-RP2040-TEST`, COM3, 115200 8N1, no flow control | Competing monitor refused. Independent access after close and immediately after stop passed with native and WSL2 bridges. | Physical USB unplug ended the lease. Explicit reopen recovered the same session, helper and controller. | Unmeasured. USB CDC cannot establish UART line behavior. |
+| macOS ARM64 | Hosted CI only. No physical adapter available. | Pending | Pending | Unmeasured |
 
 On Linux, the two MCP observers and controller saw fresh simulated boot output after reopening. Only one bridge could control the port. An independent monitor claimed and released the device between close and open. A separate virtual run of `check-board --managed` used the host build of the RP2040-Zero protocol. The first byte after the new keyboard grant was Space (`20` hex). The fixture itself emits no boot banner.
+
+### Windows board checks on 2027-01-02
+
+The [RP2040-Zero fixture](https://github.com/slyshykO/termshare/tree/main/hardware/rp2040-zero) ran the local UF2 with SHA-256 `ab8b44537a0ef066146c31207ad68a7b271fe36d5d0225e7888ec043472747b9`. The application used the source from `ac6cfba`.
+
+- Both `check-board COM3 --managed` and `check-board COM3 --managed --wsl` passed. Only the authorized bridge could close the port. The duplicate close returned its original receipt, including after reopen. The old keyboard lease failed. Both observers and the controller saw Space (`byte=20`) as the first byte after menu use and a fresh grant.
+- A separate supervised run extended the managed test for a physical unplug during a live keyboard turn. The port went from open at revision 6 to disconnected at 7. Both the session and controller survived. The lease ended, stale input returned `port_changed`, and replaying the old close left the revision unchanged. After reconnect, the test verified the USB identifiers on COM3 and explicitly reopened at revision 9 with the same session UUID and helper PID. A fresh keyboard grant allowed `count`, and both observers received `count=0`. Immediate reuse after stop passed.
+- The legacy `check-board COM3 --wsl` run with Plink 0.85 x64 passed. The duplicate ping left the counter at 1. Space arrived as `20` hex and Enter as `0d`. Ctrl+C interrupted Plink. Delivery of ETX to the device remains unconfirmed.
 
 Use the [hardware checklist](https://github.com/slyshykO/termshare/blob/main/docs/hardware-checklist.md#managed-serial-ports) to complete one row per physical combination. Include OS build, driver version, adapter identifiers, actual port, competing open result, recovery after unplug and any measured line pulses or reset. Keep physical tests opt-in.
 

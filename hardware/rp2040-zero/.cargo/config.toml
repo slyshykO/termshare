@@ -1,2 +1,6 @@
 [build]
 target = "thumbv6m-none-eabi"
+
+[target.thumbv6m-none-eabi]
+# With only the intended RPI-RP2 drive mounted, cargo run flashes the board.
+runner = "elf2uf2-rs -d"

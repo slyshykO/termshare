@@ -1,6 +1,6 @@
 # Managed serial ports for Termshare
 
-**Status** — S0–S5 complete. S6 software checks passed on Linux. Native Windows, native macOS and physical hardware verification remain open. Companion to the [Ratatui session manager](ratatui-manager.md).
+**Status** — S0–S5 complete. S6 native software checks passed on Linux x64, Windows x64 and macOS ARM64. Windows USB CDC handoff and physical unplug recovery passed. Other adapters, physical Linux and macOS checks and electrical measurements remain open in the [release matrix](../release-checks.md#managed-serial-verification-s6). Companion to the [Ratatui session manager](ratatui-manager.md).
 
 ## 1. Release the port, keep the session
 
@@ -310,7 +310,8 @@ The [session ledger](../../crates/termshare/src/daemon/session/managed/agent.rs)
 
 - [x] Extend the [managed Linux PTY tests](../../crates/termshare-serial/tests/managed.rs), retain the [standalone test](../../crates/termshare-serial/tests/terminal.rs) and add platform-independent fake-port tests for all CI runners.
 - [x] Run native Linux checks. Add managed mode to the opt-in [RP2040-Zero checks](../../hardware/rp2040-zero/README.md) alongside legacy coverage.
-- [ ] Run native Windows and macOS checks for this revision.
+- [x] Run native Windows and macOS checks for this revision. [CI run 52986866247](https://github.com/slyshykO/termshare/actions/runs/52986866247) passed for `ac6cfba`.
+- [x] Verify managed release, reuse and physical unplug recovery on the [Windows RP2040-Zero USB CDC fixture](../release-checks.md#windows-board-checks-on-2027-01-02).
 - [ ] Run physical tests on each supported host and adapter. Record driver, adapter, OS, exclusive-open result, unplug behavior and any DTR/RTS pulse in the [release matrix](../release-checks.md#managed-serial-verification-s6). Never infer electrical behavior from a PTY.
 - [x] Verify packaged binaries can find each other outside the build tree. Check helper mismatch, permission errors and missing helper with no accidental hardware access.
 - [x] Update the README, [usage guide](../usage.md#share-a-port-with-an-external-tool), troubleshooting, release checks and CLI help. Include a complete observe → delegate → close → external use → open → new keyboard turn example.
@@ -330,9 +331,11 @@ Run the lockfile update after changing manifests and before locked checks. Keep 
 
 **Final acceptance.** Connect two observers and a human controller. Authorize only one bridge to operate the port. Have it close the UART twice with the same request ID. Verify a single close, unchanged session identity and no leaked handles. Let an independent tool claim and release the device. Reopen, verify a fresh boot message and prove the first device input is the one new byte deliberately sent after reauthorization. Then stop the session and immediately reuse the port. Repeat with unplug, stale input and a duplicate old close request.
 
-**S6 verification on 2026-12-31.** All commands above passed on Ubuntu x64, including the archive checksum check after packaging. The [MCP tests](../../crates/termshare/tests/mcp/serial.rs) exercised duplicate close, external access, fresh simulated boot output, new input, simulated unplug and late replay. Eight helper cycles showed no device descriptors after close. The [managed fixture check](../../crates/termshare/tests/mcp/board.rs) also passed on a private PTY with the host build of the fixture protocol. The first byte after reopening was Space. This exposed an attachment startup race, fixed by waiting for the first daemon update before showing control.
+**Linux verification on 2026-12-31.** All commands above passed on Ubuntu x64, including the archive checksum check after packaging. The [MCP tests](../../crates/termshare/tests/mcp/serial.rs) exercised duplicate close, external access, fresh simulated boot output, new input, simulated unplug and late replay. Eight helper cycles showed no device descriptors after close. The [managed fixture check](../../crates/termshare/tests/mcp/board.rs) also passed on a private PTY with the host build of the fixture protocol. The first byte after reopening was Space. This exposed an attachment startup race, fixed by waiting for the first daemon update before showing control.
 
 The [package checks](../../xtask/src/package/smoke.rs) verified a closed start and clean rejection of missing, incompatible and non-executable helpers. A separate extracted Linux run with the install directory off PATH returned `permission_denied` on an inaccessible PTY path, then recovered in the same session and released the device for an independent process three times. The Windows x64 GNU and macOS ARM64 targets passed compile checks only. The RP2040-Zero host tests and Thumbv6-M firmware build passed. No physical device was available.
+
+**Native verification for `ac6cfba`.** The Windows x64, Ubuntu x64 and macOS ARM64 CI jobs passed. On 2027-01-02 the Windows x64 MSVC checks above also passed locally, along with WSL2 interop and eight closed-session cleanup cycles. See the [release checks](../release-checks.md#managed-serial-verification-s6) for the initial timeouts, reruns and hardware coverage.
 
 ## 8. Codex handoff
 
