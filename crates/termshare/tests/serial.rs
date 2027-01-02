@@ -424,7 +424,7 @@ mod linux {
     #[test]
     fn grants_require_a_controller_and_end_on_take_disconnect_or_identity_change() {
         let rt = Runtime::new();
-        let (_device, target) = pty::pair();
+        let (mut device, target) = pty::pair();
         let (_other, replacement) = pty::pair();
         let alias = rt.root.path().join("adapter");
         symlink(&target, &alias).unwrap();
@@ -480,6 +480,10 @@ mod linux {
         );
         assert_eq!(agents()[0]["grants"][0]["remaining_ms"], Value::Null);
         rt.serial(&["open", "uart"], None);
+        // Input queued before the controller sees the new port generation
+        // is discarded. Wait for output from the reopened port first.
+        device.write_all(b"uart-reopened").unwrap();
+        controller.wait("uart-reopened").unwrap();
         controller.input.write_all(b"\x1dt").unwrap();
         wait_for(|| status()["control"].is_null());
         rt.serial(&grant, None);
